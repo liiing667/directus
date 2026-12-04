@@ -19,6 +19,7 @@ import { i18n } from '@/lang';
 import { useFieldsStore } from '@/stores/fields';
 import type { Revision } from '@/types/revisions';
 import {
+	isColumnBackedRelational,
 	isDateCreated,
 	isDateUpdated,
 	isPrimaryKey,
@@ -514,7 +515,17 @@ export function useComparison(options: UseComparisonOptions) {
 				}
 			}
 
-			if (isRelational(field) || isPrimaryKey(field)) {
+			if (isPrimaryKey(field)) {
+				if (fieldKey in baseItem) result[fieldKey] = baseItem[fieldKey];
+				continue;
+			}
+
+			if (isRelational(field)) {
+				// Column-backed M2O/A2O foreign keys are part of the revision snapshot. Keep the
+				// historical value when present; only fall back to the current item for old revisions
+				// captured before relational foreign keys were included.
+				if (isColumnBackedRelational(field) && fieldKey in incomingItem) continue;
+
 				if (fieldKey in baseItem) result[fieldKey] = baseItem[fieldKey];
 			}
 		}
@@ -640,7 +651,9 @@ export function useComparison(options: UseComparisonOptions) {
 			if (field.meta?.hidden && isUserCreated(field)) continue;
 			if (isUserUpdated(field)) continue;
 
-			if (skipRelationalFields && isRelational(field)) continue;
+			if (skipRelationalFields && isRelational(field) && !isColumnBackedRelational(field)) {
+				continue;
+			}
 
 			if (!isEqual(incoming[fieldKey], base[fieldKey])) {
 				differentFields.push(fieldKey);

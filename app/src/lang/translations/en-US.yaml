@@ -386,6 +386,9 @@ revision_post_create: Here is what this item looked like when it was created.
 revision_post_update: Here is what this item looked like after the update.
 changes_made: Below are the specific changes made in this revision.
 no_relational_data: Keep in mind that relational data is not included here.
+revision_alias_relations_not_included:
+  Multi-record relationships (O2M, M2M, M2A) are not restored from this revision; single file and M2O references are
+  included.
 junction_field_location: Junction Fields Location
 top: Top
 bottom: Bottom
@@ -577,6 +580,13 @@ revision_delta_deleted: Deleted
 revision_delta_reverted: Reverted
 revision_delta_update_message: This field has been updated but its value is being concealed for security reasons.
 revision_delta_other: Revision
+publish_revision_number: Published revision #{number}
+publish_conflict_title: Concurrent publish conflict
+publish_conflict_copy:
+  Another editor published a newer revision ({id}). The conflicting content version, file references, and revision were
+  preserved and can be recovered.
+recover_publish_conflict: Recover and publish
+discard_publish_conflict: Discard conflict
 revision_delta_by: '{date} by {user}'
 differences_count: 'No Differences | 1 Difference | {count} Differences'
 presentation_text_values_cannot_be_reimported: 'Uses presentation text, values can not be re-imported.'

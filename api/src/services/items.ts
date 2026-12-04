@@ -16,7 +16,6 @@ import type {
 	SchemaOverview,
 } from '@directus/types';
 import { UserIntegrityCheckFlag } from '@directus/types';
-import { getRelationsForCollection } from '@directus/utils';
 import type Keyv from 'keyv';
 import type { Knex } from 'knex';
 import { assign, clone, cloneDeep, difference, omit, pick, without } from 'lodash-es';
@@ -32,6 +31,7 @@ import { processAst } from '../permissions/modules/process-ast/process-ast.js';
 import { processPayload } from '../permissions/modules/process-payload/process-payload.js';
 import { validateAccess } from '../permissions/modules/validate-access/validate-access.js';
 import { createMutationTracker } from '../utils/create-mutation-tracker.js';
+import { getRevisionAliasFields, getRevisionSnapshotFields } from '../utils/revisions/get-revision-snapshot-fields.js';
 import { getCollectionFromSchema } from '../utils/schema/get-collection-from-schema.js';
 import { shouldClearCache } from '../utils/should-clear-cache.js';
 import { transaction } from '../utils/transaction.js';
@@ -354,9 +354,9 @@ export class ItemsService<Item extends AnyItem = AnyItem, Collection extends str
 						schema: this.schema,
 					});
 
-					const relationalFields = getRelationsForCollection(this.schema, this.collection);
+					const aliasFields = getRevisionAliasFields(this.schema, this.collection);
 
-					const revisionPayload = await payloadService.prepareDelta(omit(payloadWithPresets, relationalFields));
+					const revisionPayload = await payloadService.prepareDelta(omit(payloadWithPresets, aliasFields));
 
 					const revision = await revisionsService.createOne({
 						activity: activity,
@@ -914,8 +914,7 @@ export class ItemsService<Item extends AnyItem = AnyItem, Collection extends str
 						schema: this.schema,
 					});
 
-					const relationalFields = getRelationsForCollection(this.schema, this.collection);
-					const snapshotFields = difference(fields, relationalFields);
+					const snapshotFields = getRevisionSnapshotFields(this.schema, this.collection, fields);
 
 					const snapshots = await itemsService.readMany(keys, {
 						fields: snapshotFields.length > 0 ? snapshotFields : ['*'],

@@ -174,24 +174,28 @@ describe('useComparison', () => {
 	});
 
 	describe('revision comparison', () => {
-		it('should exclude all relational fields from revisionFields and comparisonFields', async () => {
+		it('should include column-backed M2O references but exclude alias relations', async () => {
 			const testCase = getTestData('revision', {
 				currentRevisionOverwrites: {
 					data: {
 						description: 'test',
-						m2o: 1,
+						m2o: 'old-cover-file-id',
 						o2m: 2,
 						m2m: 3,
 						m2a: 4,
 					},
 					delta: {
 						description: 'test',
-						m2o: 1,
+						m2o: 'old-cover-file-id',
 						o2m: 2,
 						m2m: 3,
 						m2a: 4,
 					},
 				},
+				mainItemOverwrites: {
+					m2o: 'current-cover-file-id',
+				},
+				compareToOptionOverwrite: 'Latest',
 			});
 
 			mockApi.get.mockImplementation(testCase.mockApiGet);
@@ -204,10 +208,14 @@ describe('useComparison', () => {
 			await fetchBaseItemUserUpdated();
 
 			const revisionFieldsArray = Array.from(comparisonData.value?.revisionFields ?? []);
-			expect(revisionFieldsArray).not.toEqual(expect.arrayContaining(['m2o', 'o2m', 'm2m', 'm2a']));
+			expect(revisionFieldsArray).toEqual(expect.arrayContaining(['m2o']));
+			expect(revisionFieldsArray).not.toEqual(expect.arrayContaining(['o2m', 'm2m', 'm2a']));
 
 			const comparisonFieldsArray = Array.from(comparisonFields.value ?? []);
-			expect(comparisonFieldsArray).not.toEqual(expect.arrayContaining(['m2o', 'o2m', 'm2m', 'm2a']));
+			expect(comparisonFieldsArray).toEqual(expect.arrayContaining(['m2o']));
+			expect(comparisonFieldsArray).not.toEqual(expect.arrayContaining(['o2m', 'm2m', 'm2a']));
+			expect(comparisonData.value?.incoming.m2o).toBe('old-cover-file-id');
+			expect(comparisonData.value?.base.m2o).toBe('current-cover-file-id');
 		});
 	});
 

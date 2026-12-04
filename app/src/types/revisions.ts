@@ -7,6 +7,7 @@ export type RevisionPartial = {
 	id: number;
 	collection: string;
 	item: string | number;
+	publish_sequence?: number | null;
 	activity: {
 		action: string;
 		ip: string;

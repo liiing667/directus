@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Action, isPublishedVersionKey, VERSION_KEY_DRAFT } from '@directus/constants';
 import {
 	ForbiddenError,
@@ -25,12 +26,44 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { getCollectionFromSchema } from '../utils/schema/get-collection-from-schema.js';
 import { shouldClearCache } from '../utils/should-clear-cache.js';
 import { splitRecursive } from '../utils/versioning/split-recursive.js';
+import { transaction } from '../utils/transaction.js';
 import { ActivityService } from './activity.js';
 import { ItemsService } from './items.js';
 import { PayloadService } from './payload.js';
 import { RevisionsService } from './revisions.js';
 
 const ALTERATION_ACTIONS = ['create', 'update', 'delete'] as const;
+
+export type PromoteVersionOptions = {
+	mainHash?: string;
+	fields?: string[];
+	force?: boolean;
+	conflictId?: PrimaryKey | null;
+};
+
+export type PublishVersionResult = {
+	itemKey: PrimaryKey;
+	revisionId: PrimaryKey | null;
+	publishSequence: number | null;
+	conflictId: PrimaryKey | null;
+};
+
+type PublishTransactionOutcome =
+	| {
+			status: 'published';
+			itemKey: PrimaryKey;
+			revisionId: PrimaryKey | null;
+			publishSequence: number;
+			conflictId: PrimaryKey | null;
+	  }
+	| {
+			status: 'conflict';
+			currentHash: string;
+			baseRevisionId: PrimaryKey | null;
+			requestedHash: string;
+			payload: Partial<Item>;
+			fields: string[] | null;
+	  };
 
 export class VersionsService extends ItemsService<ContentVersion> {
 	constructor(options: AbstractServiceOptions) {
@@ -433,10 +466,15 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		return finalVersionDelta;
 	}
 
-	async promote(version: PrimaryKey, opts?: { mainHash: string; fields?: string[] }) {
+	async promote(version: PrimaryKey, opts: PromoteVersionOptions = {}): Promise<PrimaryKey> {
+		const result = await this.publish(version, opts);
+		return result.itemKey;
+	}
+
+	async publish(version: PrimaryKey, opts: PromoteVersionOptions = {}): Promise<PublishVersionResult> {
 		const { collection, item, delta } = (await super.readOne(version)) as ContentVersion;
 
-		if (item && typeof opts?.mainHash !== 'string') {
+		if (item && typeof opts.mainHash !== 'string') {
 			throw new InvalidPayloadError({ reason: `"mainHash" field is required` });
 		}
 
@@ -468,23 +506,8 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			});
 		}
 
-		if (item) {
-			const { outdated, mainHash } = await this.verifyHash(collection, item, opts?.mainHash as string);
-
-			if (outdated) {
-				throw new VersionHashMismatchError({ mainHash });
-			}
-		}
-
 		const { rawDelta, defaultOverwrites } = splitRecursive(delta);
-
-		const payloadToUpdate = opts?.fields ? pick(rawDelta, opts.fields) : rawDelta;
-
-		const itemsService = new ItemsService(collection, {
-			accountability: this.accountability,
-			knex: this.knex,
-			schema: this.schema,
-		});
+		const payloadToUpdate = opts.fields ? pick(rawDelta, opts.fields) : rawDelta;
 
 		const payloadAfterHooks = await emitter.emitFilter(
 			['items.promote', `${collection}.items.promote`],
@@ -501,20 +524,150 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			},
 		);
 
-		let updatedItemKey;
-
-		if (item) {
-			updatedItemKey = await itemsService.updateOne(item, payloadAfterHooks, {
-				overwriteDefaults: defaultOverwrites as any,
+		if (!item) {
+			const itemsService = new ItemsService(collection, {
+				accountability: this.accountability,
+				knex: this.knex,
+				schema: this.schema,
 			});
-		} else {
+
 			await this.assertSingletonEmpty(collection);
 
-			updatedItemKey = await itemsService.createOne(payloadAfterHooks, {
+			const updatedItemKey = await itemsService.createOne(payloadAfterHooks, {
 				overwriteDefaults: defaultOverwrites as any,
 			});
 
 			await this.updateOne(version, { item: String(updatedItemKey) });
+
+			emitter.emitAction(
+				['items.promote', `${collection}.items.promote`],
+				{
+					payload: payloadAfterHooks,
+					collection,
+					item: updatedItemKey,
+					version,
+				},
+				{
+					database: this.knex,
+					schema: this.schema,
+					accountability: this.accountability,
+				},
+			);
+
+			return {
+				itemKey: updatedItemKey,
+				revisionId: null,
+				publishSequence: null,
+				conflictId: null,
+			};
+		}
+
+		await this.ensurePublishCursorRow(collection, item);
+
+		const outcome = await transaction(this.knex, async (trx): Promise<PublishTransactionOutcome> => {
+			const cursor = await trx('directus_publish_cursors')
+				.where({ collection, item: String(item) })
+				.first<{ id: string; publish_sequence: number; latest_revision_id: PrimaryKey | null }>();
+
+			if (!cursor) throw new Error('Unable to initialize content publish cursor');
+
+			// Take the per-item cursor lock before reading the published hash so concurrent
+			// promotions cannot both observe the same base revision and overwrite each other.
+			await trx('directus_publish_cursors').where({ id: cursor.id }).update({
+				date_updated: new Date(),
+			});
+
+			const itemsService = new ItemsService(collection, {
+				accountability: this.accountability,
+				knex: trx,
+				schema: this.schema,
+			});
+
+			const mainItem = await itemsService.readOne(item);
+			const currentHash = objectHash(mainItem);
+
+			if (opts.mainHash !== currentHash && opts.force !== true) {
+				const latestRevision = await trx('directus_revisions')
+					.where({ collection, item })
+					.whereNull('version')
+					.orderBy('id', 'desc')
+					.first<{ id: PrimaryKey } | undefined>();
+
+				return {
+					status: 'conflict',
+					currentHash,
+					baseRevisionId: latestRevision?.id ?? cursor.latest_revision_id ?? null,
+					requestedHash: opts.mainHash as string,
+					payload: payloadAfterHooks,
+					fields: opts.fields ?? null,
+				};
+			}
+
+			let revisionId: PrimaryKey | null = null;
+
+			const updatedItemKey = await itemsService.updateOne(item, payloadAfterHooks, {
+				overwriteDefaults: defaultOverwrites as any,
+				onRevisionCreate: (createdRevisionId) => {
+					revisionId = createdRevisionId;
+				},
+			});
+
+			const publishSequence = Number(cursor.publish_sequence ?? 0) + 1;
+
+			if (revisionId !== null) {
+				await trx('directus_revisions').where({ id: revisionId }).update({
+					publish_sequence: publishSequence,
+				});
+			}
+
+			await trx('directus_publish_cursors')
+				.where({ id: cursor.id })
+				.update({
+					publish_sequence: publishSequence,
+					latest_revision_id: revisionId ?? cursor.latest_revision_id ?? null,
+					latest_version_id: version,
+					date_updated: new Date(),
+				});
+
+			if (opts.conflictId) {
+				await trx('directus_publish_conflicts')
+					.where({ id: opts.conflictId })
+					.update({
+						status: 'resolved_published',
+						winner_revision_id: revisionId,
+						resolved_by: this.accountability?.user ?? null,
+						date_resolved: new Date(),
+						resolution: 'Recovered by publishing the conflicting content version.',
+					});
+			}
+
+			return {
+				status: 'published',
+				itemKey: updatedItemKey,
+				revisionId,
+				publishSequence,
+				conflictId: opts.conflictId ?? null,
+			};
+		});
+
+		if (outcome.status === 'conflict') {
+			const conflict = await this.recordPublishConflict({
+				collection,
+				item,
+				versionId: version,
+				requestedHash: outcome.requestedHash,
+				currentHash: outcome.currentHash,
+				baseRevisionId: outcome.baseRevisionId,
+				payload: outcome.payload,
+				fields: outcome.fields,
+				createdBy: this.accountability?.user ?? null,
+			});
+
+			throw new VersionHashMismatchError({
+				mainHash: outcome.currentHash,
+				conflictId: conflict.id,
+				baseRevisionId: outcome.baseRevisionId,
+			});
 		}
 
 		emitter.emitAction(
@@ -522,8 +675,11 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			{
 				payload: payloadAfterHooks,
 				collection,
-				item: updatedItemKey,
+				item: outcome.itemKey,
 				version,
+				revision: outcome.revisionId,
+				publishSequence: outcome.publishSequence,
+				conflictId: outcome.conflictId,
 			},
 			{
 				database: this.knex,
@@ -532,7 +688,69 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			},
 		);
 
-		return updatedItemKey;
+		return {
+			itemKey: outcome.itemKey,
+			revisionId: outcome.revisionId,
+			publishSequence: outcome.publishSequence,
+			conflictId: outcome.conflictId,
+		};
+	}
+
+	private async ensurePublishCursorRow(collection: string, item: PrimaryKey): Promise<void> {
+		const itemKey = String(item);
+
+		const existing = await this.knex('directus_publish_cursors').where({ collection, item: itemKey }).first();
+
+		if (existing) return;
+
+		try {
+			const id = randomUUID();
+			await this.knex('directus_publish_cursors').insert({
+				id,
+				collection,
+				item: itemKey,
+				publish_sequence: 0,
+				date_created: new Date(),
+				date_updated: new Date(),
+			});
+		} catch (error: unknown) {
+			const code = (error as { code?: string } | null)?.code;
+
+			if (!['ER_DUP_ENTRY', '23505', 'SQLITE_CONSTRAINT_UNIQUE', 'ORA-00001'].includes(code ?? '')) {
+				throw error;
+			}
+		}
+	}
+
+	private async recordPublishConflict(input: {
+		collection: string;
+		item: PrimaryKey;
+		versionId: PrimaryKey;
+		requestedHash: string;
+		currentHash: string;
+		baseRevisionId: PrimaryKey | null;
+		payload: Partial<Item>;
+		fields: string[] | null;
+		createdBy: PrimaryKey | null;
+	}): Promise<{ id: string }> {
+		const id = randomUUID();
+
+		await this.knex('directus_publish_conflicts').insert({
+			id,
+			collection: input.collection,
+			item: String(input.item),
+			version_id: input.versionId,
+			created_by: input.createdBy,
+			requested_hash: input.requestedHash,
+			current_hash: input.currentHash,
+			base_revision_id: input.baseRevisionId,
+			proposed_payload: input.payload,
+			selected_fields: input.fields,
+			status: 'open',
+			date_created: new Date(),
+		});
+
+		return { id };
 	}
 
 	/** Only items are stamped, never the contents of a field's own value (e.g. the blocks of a json field) */

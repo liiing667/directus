@@ -10,16 +10,17 @@ describe('getRevisionFields', () => {
 		const revisionFields = getRevisionFields([...allFields, ...randomFields], fields);
 
 		expect(revisionFields).not.toEqual(expect.arrayContaining(randomFields));
-		expect(revisionFields).toEqual(['title', 'description', 'hide_description']);
+		expect(revisionFields).toEqual(['title', 'description', 'hide_description', 'm2o']);
 	});
 
-	it('should not contain relational fields', () => {
+	it('should include column-backed M2O references but exclude alias relations', () => {
 		const fields = getFieldData();
 		const allFields = fields.map((field) => field.field);
 		const revisionFields = getRevisionFields(allFields, fields);
 
-		expect(revisionFields).not.toEqual(expect.arrayContaining(['m2o', 'o2m', 'm2m', 'm2a']));
-		expect(revisionFields).toEqual(['title', 'description', 'hide_description']);
+		expect(revisionFields).toEqual(expect.arrayContaining(['m2o']));
+		expect(revisionFields).not.toEqual(expect.arrayContaining(['o2m', 'm2m', 'm2a']));
+		expect(revisionFields).toEqual(expect.arrayContaining(['title', 'description', 'hide_description']));
 	});
 
 	it('should not contain user-created/-updated or date-created/-updated fields if they are hidden', () => {
@@ -31,7 +32,7 @@ describe('getRevisionFields', () => {
 			expect.arrayContaining(['created_by', 'created_at', 'updated_by', 'updated_at']),
 		);
 
-		expect(revisionFields).toEqual(['title', 'description', 'hide_description']);
+		expect(revisionFields).toEqual(['title', 'description', 'hide_description', 'm2o']);
 	});
 
 	it('should contain user-created/-updated or date-created/-updated fields if they are visible', () => {

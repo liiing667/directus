@@ -2,6 +2,8 @@ import { createError, type DirectusErrorConstructor, ErrorCode } from '../index.
 
 export interface VersionHashMismatchErrorExtensions {
 	mainHash: string;
+	conflictId?: string | null;
+	baseRevisionId?: number | string | null;
 }
 
 const messageConstructor = () => `Main item has changed since this version was last updated.`;

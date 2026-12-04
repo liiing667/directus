@@ -13,6 +13,10 @@ export function isRelational(field: DeepPartial<Field>) {
 	return field.meta?.special?.find((type) => RELATIONAL_TYPES.includes(type as RelationalType)) !== undefined;
 }
 
+export function isColumnBackedRelational(field: DeepPartial<Field>) {
+	return isRelational(field) && field.schema != null;
+}
+
 export function isDateUpdated(field: DeepPartial<Field>) {
 	return field.meta?.special?.some((type) => type === 'date-updated') ?? false;
 }

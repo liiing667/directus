@@ -66,6 +66,16 @@ const user = computed(() => {
 		</div>
 		<div class="content">
 			<span class="time">{{ time }}</span>
+			<span
+				class="revision-number"
+				:title="
+					revision.publish_sequence
+						? $t('publish_revision_number', { number: revision.publish_sequence })
+						: `Revision #${revision.id}`
+				"
+			>
+				#{{ revision.publish_sequence ?? revision.id }}
+			</span>
 			–
 			<UserPopover
 				v-if="revision.activity.user"
@@ -178,6 +188,12 @@ const user = computed(() => {
 
 	.time {
 		text-transform: lowercase;
+		font-feature-settings: 'tnum';
+	}
+
+	.revision-number {
+		margin-inline-start: 0.375rem;
+		color: var(--theme--foreground-subdued);
 		font-feature-settings: 'tnum';
 	}
 

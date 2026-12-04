@@ -1,6 +1,7 @@
 import type { Field } from '@directus/types';
 import { expect, test } from 'vitest';
 import {
+	isColumnBackedRelational,
 	isDateCreated,
 	isDateUpdated,
 	isHidden,
@@ -39,6 +40,18 @@ test('isRelational', () => {
 	expect(isRelational(m2mField!)).toBe(true);
 	expect(isRelational(m2aField!)).toBe(true);
 	expect(isRelational(wrongField!)).toBe(false);
+});
+
+test('isColumnBackedRelational', () => {
+	const m2oField = fields.find((f) => f.field === 'm2o');
+	const o2mField = fields.find((f) => f.field === 'o2m');
+	const m2mField = fields.find((f) => f.field === 'm2m');
+	const m2aField = fields.find((f) => f.field === 'm2a');
+
+	expect(isColumnBackedRelational(m2oField!)).toBe(true);
+	expect(isColumnBackedRelational(o2mField!)).toBe(false);
+	expect(isColumnBackedRelational(m2mField!)).toBe(false);
+	expect(isColumnBackedRelational(m2aField!)).toBe(false);
 });
 
 test('isDateUpdated', () => {
