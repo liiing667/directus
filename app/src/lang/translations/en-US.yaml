@@ -3419,6 +3419,18 @@ triggers:
     name: Schedule (CRON)
     description: Triggers at regular points in time
     cron: Interval
+    timezone: Timezone
+    server_timezone: Server timezone
+    timezone_note:
+      IANA timezone for the cron schedule. Ambiguous fall-back DST slots are claimed only once. Leave empty to use the
+      server timezone.
+    plan_title: Schedule plan
+    refresh_plan: Refresh
+    next_run: Next run
+    cursor_slot: Timezone cursor slot
+    scheduled_runs: Persisted schedule claims
+    last_claimed_at: Last claim
+    paused_note: This flow is paused. Queued and upcoming schedule ticks are not executed.
   manual:
     name: Manual
     description: Triggers on manual run within selected collection(s)

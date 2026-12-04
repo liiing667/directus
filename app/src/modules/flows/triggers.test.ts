@@ -71,3 +71,41 @@ describe('manual trigger options', () => {
 		]);
 	});
 });
+
+describe('schedule trigger timezone', () => {
+	const { triggers } = getTriggers();
+	const schedule = triggers.find((trigger) => trigger.id === 'schedule')!;
+	const fields = schedule.options as Record<string, any>[];
+
+	test('exposes a grouped IANA timezone selector', () => {
+		const timezoneField = fields.find((field) => field.field === 'timezone');
+
+		expect(timezoneField?.meta?.interface).toBe('select-dropdown');
+		expect(timezoneField?.meta?.options?.allowNone).toBe(true);
+		expect(timezoneField?.meta?.options?.choices?.length).toBeGreaterThan(10);
+		expect(
+			timezoneField?.meta?.options?.choices?.some((group: any) =>
+				group.children?.some((choice: any) => choice.value === 'America/New_York'),
+			),
+		).toBe(true);
+	});
+
+	test('shows the configured timezone in the trigger overview', () => {
+		const overview = schedule.overview({ cron: '0 1 * * *', timezone: 'America/New_York' }, { flow: {} as any });
+
+		expect(overview).toEqual(
+			expect.arrayContaining([
+				{ label: 'triggers.schedule.cron', text: '0 1 * * *' },
+				{ label: 'triggers.schedule.timezone', text: 'America/New_York' },
+			]),
+		);
+	});
+
+	test('falls back to the server timezone label when no timezone is configured', () => {
+		const overview = schedule.overview({ cron: '* * * * *' }, { flow: {} as any });
+
+		expect(overview).toEqual(
+			expect.arrayContaining([{ label: 'triggers.schedule.timezone', text: 'triggers.schedule.server_timezone' }]),
+		);
+	});
+});

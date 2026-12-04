@@ -10,12 +10,12 @@ import { expect, test } from 'vitest';
 const WINDOW = 5;
 
 /**
- * A scheduled flow on two nodes: with a shared synchronization store they take turns so the
- * schedule runs once per tick, without one each node runs it for itself.
+ * A scheduled flow on two nodes: the persistent timezone cursor claims each logical slot once,
+ * so the schedule runs once per tick even when the in-memory synchronization clock is local.
  */
 const CONFIGS = [
 	{ name: 'a shared synchronization store', store: 'redis', expected: WINDOW },
-	{ name: 'no shared synchronization store', store: 'memory', expected: WINDOW * 2 },
+	{ name: 'no shared synchronization store', store: 'memory', expected: WINDOW },
 ] as const;
 
 for (const [index, { name, store, expected }] of CONFIGS.entries()) {
@@ -71,7 +71,7 @@ for (const [index, { name, store, expected }] of CONFIGS.entries()) {
 
 		await new Promise((r) => setTimeout(r, WINDOW * 1000));
 
-		// A single node can only fire once per tick, so twice the ticks means both nodes ran it
+		// The persistent cursor makes both nodes agree on one claim per scheduled slot.
 		expect(Object.values(msgs).reduce((v, a) => a + v, 0)).toBe(expected);
 
 		await directus.stop();

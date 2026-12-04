@@ -3150,6 +3150,16 @@ triggers:
     name: 计划任务(CRON)
     description: 在常规时间点触发
     cron: 间隔
+    timezone: 时区
+    server_timezone: 服务器时区
+    timezone_note: Cron 计划使用的 IANA 时区。夏令时回退产生的重复本地时间槽只会认领一次；留空则使用服务器时区。
+    plan_title: 计划版本与游标
+    refresh_plan: 刷新
+    next_run: 下次运行
+    cursor_slot: 时区游标时间槽
+    scheduled_runs: 持久计划认领次数
+    last_claimed_at: 最近认领时间
+    paused_note: 流程已暂停，已排队和即将到来的计划触发都不会执行后续步骤。
   manual:
     name: 手动
     description: 在选定的数据集 (一个或多个) 上手动触发

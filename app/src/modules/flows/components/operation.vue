@@ -4,6 +4,7 @@ import { computed, ref, toRefs, unref } from 'vue';
 import { ATTACHMENT_OFFSET, GRID_SIZE, REJECT_OFFSET, RESOLVE_OFFSET } from '../constants';
 import { getTriggers } from '../triggers';
 import OptionsOverview from './options-overview.vue';
+import SchedulePlanPanel from './schedule-plan-panel.vue';
 import VErrorBoundary from '@/components/v-error-boundary.vue';
 import VError from '@/components/v-error.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
@@ -259,6 +260,7 @@ function pointerLeave() {
 		>
 			<div class="block">
 				<OptionsOverview :panel="panel" :current-operation="currentOperation" :flow="flow" />
+				<SchedulePlanPanel v-if="panel.id === '$trigger' && panel.type === 'schedule'" :flow="flow" />
 			</div>
 
 			<template #fallback="{ error: optionsOverviewError }">

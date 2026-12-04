@@ -22,6 +22,7 @@ import { useBus } from './bus/index.js';
 import { FLOW_SECRET_KEYS } from './constants.js';
 import getDatabase from './database/index.js';
 import emitter from './emitter.js';
+import { claimFlowScheduleSlot } from './flows/schedule-cursor.js';
 import { useLogger } from './logger/index.js';
 import { fetchPermissions } from './permissions/lib/fetch-permissions.js';
 import { fetchPolicies } from './permissions/lib/fetch-policies.js';
@@ -69,6 +70,26 @@ const RELOAD_READ_RETRIES = 2;
 
 interface FlowMessage {
 	type: 'reload';
+}
+
+interface FlowRunGuard {
+	shouldContinue(): Promise<boolean>;
+}
+
+class ActiveFlowStatusGuard implements FlowRunGuard {
+	constructor(
+		private readonly database: Knex,
+		private readonly flowId: string,
+	) {}
+
+	async shouldContinue(): Promise<boolean> {
+		const flow = await this.database('directus_flows')
+			.select('status')
+			.where({ id: this.flowId })
+			.first<{ status: string } | undefined>();
+
+		return flow?.status === 'active';
+	}
 }
 
 class FlowManager {
@@ -282,13 +303,36 @@ class FlowManager {
 				}
 			} else if (flow.trigger === 'schedule') {
 				if (validateCron(flow.options['cron'])) {
-					const job = scheduleSynchronizedJob(flow.id, flow.options['cron'], async () => {
-						try {
-							await this.executeFlow(flow);
-						} catch (error: any) {
-							logger.error(error);
-						}
-					});
+					const timeZone = typeof flow.options['timezone'] === 'string' ? flow.options['timezone'] : null;
+
+					const job = scheduleSynchronizedJob(
+						flow.id,
+						flow.options['cron'],
+						async (fireDate, { nextRunAt }) => {
+							try {
+								const database = getDatabase();
+								const guard = new ActiveFlowStatusGuard(database, flow.id);
+
+								if (!(await guard.shouldContinue())) return;
+
+								const claimed = await claimFlowScheduleSlot(database, flow, fireDate, nextRunAt);
+
+								if (!claimed) return;
+
+								await this.executeFlow(
+									flow,
+									{
+										scheduled_at: fireDate.toISOString(),
+										schedule_timezone: timeZone,
+									},
+									{ scheduleGuard: guard },
+								);
+							} catch (error: any) {
+								logger.error(error);
+							}
+						},
+						{ timeZone },
+					);
 
 					this.triggerHandlers.push({ id: flow.id, events: [{ type: flow.trigger, job }] });
 				} else {
@@ -456,6 +500,13 @@ class FlowManager {
 	private async executeFlow(flow: Flow, data: unknown = null, context: Record<string, unknown> = {}): Promise<unknown> {
 		const database = (context['database'] as Knex) ?? getDatabase();
 		const schema = (context['schema'] as SchemaOverview) ?? (await getSchema({ database }));
+		const logger = useLogger();
+		const scheduleGuard = context['scheduleGuard'] as FlowRunGuard | undefined;
+
+		if (scheduleGuard && !(await scheduleGuard.shouldContinue())) {
+			logger.info(`Skipping scheduled flow "${flow.id}" because it is inactive before execution`);
+			return undefined;
+		}
 
 		const keyedData: Record<string, unknown> = {
 			[TRIGGER_KEY]: data,
@@ -477,6 +528,11 @@ class FlowManager {
 		}[] = [];
 
 		while (nextOperation !== null) {
+			if (scheduleGuard && !(await scheduleGuard.shouldContinue())) {
+				logger.info(`Stopping scheduled flow "${flow.id}" before its next operation because the flow is inactive`);
+				return undefined;
+			}
+
 			const { successor, data, status, options } = await this.executeOperation(nextOperation, keyedData, context);
 
 			keyedData[nextOperation.key] = data;

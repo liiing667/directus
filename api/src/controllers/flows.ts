@@ -1,8 +1,10 @@
-import { ErrorCode, isDirectusError } from '@directus/errors';
+import { ErrorCode, InvalidPayloadError, isDirectusError } from '@directus/errors';
 import type { PrimaryKey } from '@directus/types';
 import express from 'express';
 import { UUID_REGEX } from '../constants.js';
+import getDatabase from '../database/index.js';
 import { getFlowManager } from '../flows.js';
+import { getFlowScheduleCursor } from '../flows/schedule-cursor.js';
 import checkIsLocked from '../middleware/is-locked.js';
 import { respond } from '../middleware/respond.js';
 import useCollection from '../middleware/use-collection.js';
@@ -10,6 +12,7 @@ import { validateBatch } from '../middleware/validate-batch.js';
 import { FlowsService } from '../services/flows.js';
 import { MetaService } from '../services/meta.js';
 import asyncHandler from '../utils/async-handler.js';
+import { getNextScheduleRun, getServerTimeZone, normalizeTimeZone, validateCron } from '../utils/schedule.js';
 import { sanitizeQuery } from '../utils/sanitize-query.js';
 
 const router = express.Router();
@@ -44,6 +47,44 @@ const webhookFlowHandler = asyncHandler(async (req, res, next) => {
 
 router.get(`/trigger/:pk(${UUID_REGEX})`, checkIsLocked('flows'), webhookFlowHandler, respond);
 router.post(`/trigger/:pk(${UUID_REGEX})`, checkIsLocked('flows'), webhookFlowHandler, respond);
+
+router.get(
+	`/:pk(${UUID_REGEX})/schedule-plan`,
+	asyncHandler(async (req, res, next) => {
+		const service = new FlowsService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const flow = await service.readOne(req.params['pk']!, {
+			fields: ['id', 'status', 'trigger', 'options'],
+		});
+
+		const cron = flow?.options?.['cron'];
+
+		if (flow?.trigger !== 'schedule' || typeof cron !== 'string' || !validateCron(cron)) {
+			throw new InvalidPayloadError({ reason: 'Flow does not have a valid schedule trigger' });
+		}
+
+		const configuredTimeZone = normalizeTimeZone(flow.options?.['timezone']);
+		const nextRunAt = getNextScheduleRun(cron, configuredTimeZone);
+		const cursor = await getFlowScheduleCursor(getDatabase(), flow.id);
+
+		res.locals['cache'] = false;
+		res.locals['payload'] = {
+			data: {
+				cron,
+				timezone: configuredTimeZone,
+				server_timezone: getServerTimeZone(),
+				next_run_at: nextRunAt ? nextRunAt.toISOString() : null,
+				cursor: cursor ?? null,
+			},
+		};
+
+		return next();
+	}),
+	respond,
+);
 
 router.post(
 	'/',

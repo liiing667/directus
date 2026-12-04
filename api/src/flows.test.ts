@@ -2,14 +2,17 @@ import type { FlowRaw } from '@directus/types';
 import knex from 'knex';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { useBus } from './bus/index.js';
+import getDatabase from './database/index.js';
 import emitter from './emitter.js';
 import { withResolvers } from './test-utils/async.js';
 import { createMockBus } from './test-utils/bus.js';
 
-const { readByQuery, getSchema, scheduleSynchronizedJob } = vi.hoisted(() => ({
+const { readByQuery, getSchema, scheduleSynchronizedJob, claimFlowScheduleSlot, getDatabaseMock } = vi.hoisted(() => ({
 	readByQuery: vi.fn(async (): Promise<unknown[]> => []),
 	getSchema: vi.fn(async (): Promise<unknown> => ({})),
 	scheduleSynchronizedJob: vi.fn(() => ({ stop: vi.fn(async () => {}) })),
+	claimFlowScheduleSlot: vi.fn(async () => true),
+	getDatabaseMock: vi.fn(),
 }));
 
 vi.mock('@directus/env', async () => {
@@ -27,10 +30,10 @@ vi.mock('./emitter.js', async () => {
 	return mockEmitter();
 });
 
-vi.mock('./database/index.js', async () => {
-	const { mockDatabase } = await import('./test-utils/database.js');
-	return mockDatabase();
-});
+vi.mock('./database/index.js', () => ({
+	default: getDatabaseMock,
+	getDatabaseClient: vi.fn().mockReturnValue('postgres'),
+}));
 
 vi.mock('./bus/index.js');
 vi.mock('./services/index.js', () => ({}));
@@ -45,6 +48,10 @@ vi.mock('./services/flows.js', () => ({
 
 vi.mock('./utils/get-schema.js', () => ({ getSchema }));
 vi.mock('./utils/schedule.js', () => ({ scheduleSynchronizedJob, validateCron: () => true }));
+vi.mock('./flows/schedule-cursor.js', () => ({
+	claimFlowScheduleSlot,
+	getFlowScheduleCursor: vi.fn(),
+}));
 vi.mock('./utils/redact-object.js', () => ({ redactObject: vi.fn((obj: unknown) => obj) }));
 
 function flushPromises() {
@@ -271,6 +278,105 @@ describe('FlowManager', () => {
 			await flushPromises();
 
 			expect(readByQuery).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('schedule triggers', () => {
+		function mockFlowStatus(status: 'active' | 'inactive') {
+			const first = vi.fn(async () => ({ status }));
+			const where = vi.fn(() => ({ first }));
+			const select = vi.fn(() => ({ where }));
+			const database = vi.fn(() => ({ select }));
+
+			vi.mocked(getDatabase).mockReturnValue(database as any);
+
+			return { first };
+		}
+
+		function getScheduleCallback() {
+			const call = vi.mocked(scheduleSynchronizedJob).mock.calls.at(-1);
+			expect(call).toBeDefined();
+			return call![2] as (fireDate: Date, context: { nextRunAt: Date | null }) => Promise<void>;
+		}
+
+		test('passes the configured timezone and claims the logical slot before running', async () => {
+			mockFlowStatus('active');
+			claimFlowScheduleSlot.mockResolvedValue(true);
+
+			const manager = await initializeWith([
+				createFlow('schedule-flow', 'schedule', { cron: '0 1 * * *', timezone: 'America/New_York' }),
+			]);
+
+			expect(scheduleSynchronizedJob).toHaveBeenLastCalledWith('schedule-flow', '0 1 * * *', expect.any(Function), {
+				timeZone: 'America/New_York',
+			});
+
+			const fireDate = new Date('2025-11-02T05:00:00Z');
+			const nextRunAt = new Date('2025-11-03T05:00:00Z');
+
+			await getScheduleCallback()(fireDate, { nextRunAt });
+
+			expect(claimFlowScheduleSlot).toHaveBeenCalledWith(
+				expect.objectContaining({
+					id: 'schedule-flow',
+					options: { cron: '0 1 * * *', timezone: 'America/New_York' },
+				}),
+				fireDate,
+				nextRunAt,
+			);
+			expect(manager.getFlow('schedule-flow')).toBeDefined();
+		});
+
+		test('does not claim a tick after the flow was paused', async () => {
+			const statusQuery = mockFlowStatus('inactive');
+			claimFlowScheduleSlot.mockClear();
+
+			await initializeWith([createFlow('paused-schedule-flow', 'schedule', { cron: '* * * * *', timezone: 'UTC' })]);
+
+			await getScheduleCallback()(new Date(), { nextRunAt: new Date() });
+
+			expect(statusQuery.first).toHaveBeenCalled();
+			expect(claimFlowScheduleSlot).not.toHaveBeenCalled();
+		});
+
+		test('stops the remaining operations when the run guard reports the flow is inactive', async () => {
+			const manager = await initializeWith([createFlow('guard-flow')]);
+			const handler = vi.fn(async () => null);
+			manager.addOperation('test-operation', handler);
+
+			const firstOperation = {
+				id: 'operation-1',
+				key: 'first',
+				type: 'test-operation',
+				options: {},
+				resolve: 'operation-2',
+				reject: null,
+			} as any;
+			const secondOperation = {
+				id: 'operation-2',
+				key: 'second',
+				type: 'test-operation',
+				options: {},
+				resolve: null,
+				reject: null,
+			} as any;
+			const flow = {
+				...createFlow('guard-flow', 'schedule', {}),
+				operation: firstOperation,
+				operations: [firstOperation, secondOperation],
+				accountability: null,
+			} as unknown as FlowRaw;
+
+			let guardCalls = 0;
+			const shouldContinue = vi.fn(async () => {
+				guardCalls += 1;
+				return guardCalls < 3;
+			});
+
+			await (manager as any).executeFlow(flow, null, { scheduleGuard: { shouldContinue } });
+
+			expect(handler).toHaveBeenCalledTimes(1);
+			expect(shouldContinue).toHaveBeenCalledTimes(3);
 		});
 	});
 

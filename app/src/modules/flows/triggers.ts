@@ -2,6 +2,7 @@ import { DeepPartial, Field, FlowRaw, TriggerType, Width } from '@directus/types
 import { toArray } from '@directus/utils';
 import { useI18n } from 'vue-i18n';
 import { getPublicURL } from '@/utils/get-root-path';
+import { getTimezoneOptions } from '@/utils/timezones';
 
 export type Trigger = {
 	name: string;
@@ -326,10 +327,14 @@ export function getTriggers() {
 			icon: 'schedule',
 			color: 'var(--orange)',
 			description: t('triggers.schedule.description'),
-			overview: ({ cron }) => [
+			overview: ({ cron, timezone }) => [
 				{
 					label: t('triggers.schedule.cron'),
 					text: cron,
+				},
+				{
+					label: t('triggers.schedule.timezone'),
+					text: timezone || t('triggers.schedule.server_timezone'),
 				},
 			],
 			options: [
@@ -338,11 +343,29 @@ export function getTriggers() {
 					name: t('triggers.schedule.cron'),
 					type: 'string',
 					meta: {
-						width: 'full',
+						width: 'half',
 						interface: 'input',
 						options: {
 							placeholder: '* * 1 * * *',
 						},
+					},
+				},
+				{
+					field: 'timezone',
+					name: t('triggers.schedule.timezone'),
+					type: 'string',
+					meta: {
+						width: 'half',
+						interface: 'select-dropdown',
+						options: {
+							choices: getTimezoneOptions(),
+							allowNone: true,
+							placeholder: t('triggers.schedule.server_timezone'),
+						},
+						note: t('triggers.schedule.timezone_note'),
+					},
+					schema: {
+						default_value: null,
 					},
 				},
 			],

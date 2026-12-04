@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { SynchronizedClock } from '../synchronization.js';
-import { scheduleSynchronizedJob, validateCron } from './schedule.js';
+import { getNextScheduleRun, scheduleSynchronizedJob, validateCron } from './schedule.js';
 
 const clock = vi.hoisted(() => ({ set: vi.fn(), reset: vi.fn() }));
 
@@ -131,5 +131,26 @@ describe('scheduleSynchronizedJob', () => {
 
 		expect(callback).toHaveBeenCalledTimes(3);
 		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
+describe('getNextScheduleRun', () => {
+	test('returns the next matching date in the requested timezone', () => {
+		const nextRun = getNextScheduleRun('0 0 1 1 *', 'UTC');
+
+		expect(nextRun).toBeInstanceOf(Date);
+		expect(nextRun?.getUTCMonth()).toBe(0);
+		expect(nextRun?.getUTCDate()).toBe(1);
+		expect(nextRun?.getUTCHours()).toBe(0);
+	});
+
+	test('returns null for an invalid cron expression', () => {
+		expect(getNextScheduleRun('not a cron', 'UTC')).toBeNull();
+	});
+
+	test('falls back to the server timezone for an invalid timezone', () => {
+		const nextRun = getNextScheduleRun('0 * * * *', 'Not/AZone');
+
+		expect(nextRun).toBeInstanceOf(Date);
 	});
 });
