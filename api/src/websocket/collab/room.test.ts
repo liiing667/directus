@@ -821,6 +821,44 @@ describe('room', () => {
 		expect(updatesToA.find((args: any) => args[1].changes === 'Title B')).toBeDefined();
 	});
 
+	test('assigns a room-scoped monotonic order to update broadcasts', async () => {
+		const clientA = mockWebSocketClient({ uid: 'abc' });
+		const clientB = mockWebSocketClient({ uid: 'def' });
+		const item = getTestItem();
+		const uid = getRoomHash('coll', item, null);
+		const room = new Room(uid, 'coll', item, null, {}, mockMessenger);
+		await room.ensureInitialized();
+
+		await room.join(clientA);
+		await room.join(clientB);
+
+		vi.mocked(sanitizePayload).mockImplementation(async (payload) => payload);
+
+		await room.update(clientA, { title: 'First' });
+		await room.update(clientB, { title: 'Second' });
+
+		const updatesToA = vi
+			.mocked(mockMessenger.sendClient)
+			.mock.calls.filter((c: any) => c[0] === 'abc' && c[1].action === 'update' && c[1].field === 'title');
+
+		const orders = updatesToA.map((args: any) => args[1].order);
+
+		expect(orders).toHaveLength(1);
+		expect(orders[0]).toBeGreaterThan(0);
+
+		// Order is persisted in the room store so it survives restarts
+		expect(mockData.get(`${uid}:order`)).toBe(orders[0]);
+
+		// Every outbound message carries an order and they are strictly increasing per room
+		const allOrders = vi
+			.mocked(mockMessenger.sendClient)
+			.mock.calls.map((c: any) => c[1].order)
+			.filter((order: unknown) => typeof order === 'number');
+
+		expect(new Set(allOrders).size).toBe(allOrders.length);
+		expect([...allOrders].every((order, index) => index === 0 || order > allOrders[index - 1]!)).toBe(true);
+	});
+
 	test('broadcasts save action when item is updated externally', async () => {
 		const clientA = mockWebSocketClient({ uid: 'abc' });
 		const item = getTestItem();
@@ -843,6 +881,77 @@ describe('room', () => {
 			expect.objectContaining({
 				action: 'save',
 			}),
+		);
+	});
+
+	test('attaches the persisted revision and a room order to the save action', async () => {
+		const clientA = mockWebSocketClient({ uid: 'abc' });
+		const item = getTestItem();
+		const uid = getRoomHash('coll', item, null);
+		const room = new Room(uid, 'coll', item, null, {}, mockMessenger);
+		await room.ensureInitialized();
+
+		await room.join(clientA);
+
+		const mockService = { readOne: vi.fn().mockResolvedValue({ id: item, title: 'Updated' }) };
+		vi.mocked(getService).mockReturnValue(mockService as any);
+
+		await room.onUpdateHandler({ keys: [item], collection: 'coll', revision: 42 }, {} as any);
+
+		expect(mockMessenger.sendClient).toHaveBeenCalledWith(
+			'abc',
+			expect.objectContaining({
+				action: 'save',
+				revision: 42,
+				order: expect.any(Number),
+			}),
+		);
+
+		expect(mockData.get(`${uid}:revision`)).toBe(42);
+	});
+
+	test('skips stale external updates that target an older revision', async () => {
+		const clientA = mockWebSocketClient({ uid: 'abc' });
+		const item = getTestItem();
+		const uid = getRoomHash('coll', item, null);
+		const room = new Room(uid, 'coll', item, null, {}, mockMessenger);
+		await room.ensureInitialized();
+
+		await room.join(clientA);
+
+		const mockService = { readOne: vi.fn().mockResolvedValue({ id: item, title: 'Newest' }) };
+		vi.mocked(getService).mockReturnValue(mockService as any);
+
+		// Newer revision lands first
+		await room.onUpdateHandler({ keys: [item], collection: 'coll', revision: 10 }, {} as any);
+
+		vi.mocked(mockMessenger.sendClient).mockClear();
+
+		// Late event for an older revision must be ignored
+		await room.onUpdateHandler({ keys: [item], collection: 'coll', revision: 7 }, {} as any);
+
+		expect(mockService.readOne).not.toHaveBeenCalled();
+		expect(mockMessenger.sendClient).not.toHaveBeenCalled();
+		expect(mockData.get(`${uid}:revision`)).toBe(10);
+	});
+
+	test('continues processing external updates without revision metadata', async () => {
+		const clientA = mockWebSocketClient({ uid: 'abc' });
+		const item = getTestItem();
+		const uid = getRoomHash('coll', item, null);
+		const room = new Room(uid, 'coll', item, null, {}, mockMessenger);
+		await room.ensureInitialized();
+
+		await room.join(clientA);
+
+		const mockService = { readOne: vi.fn().mockResolvedValue({ id: item, title: 'Updated' }) };
+		vi.mocked(getService).mockReturnValue(mockService as any);
+
+		await room.onUpdateHandler({ keys: [item], collection: 'coll' }, {} as any);
+
+		expect(mockMessenger.sendClient).toHaveBeenCalledWith(
+			'abc',
+			expect.objectContaining({ action: 'save', revision: null, order: expect.any(Number) }),
 		);
 	});
 

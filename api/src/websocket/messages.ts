@@ -108,6 +108,7 @@ export const WebSocketEvent = z.discriminatedUnion('action', [
 		collection: z.string(),
 		payload: z.record(z.string(), z.any()).optional(),
 		keys: z.array(zodStringOrNumber),
+		revision: zodStringOrNumber.optional(),
 	}),
 	z.object({
 		action: z.literal('delete'),

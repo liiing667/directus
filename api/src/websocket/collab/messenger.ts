@@ -36,7 +36,6 @@ export class Messenger {
 	uid;
 	store;
 	clients: Record<ClientID, WebSocketClient> = {};
-	orders: Record<ClientID, number> = {};
 	messenger: Bus = useBus();
 	roomListeners: Record<string, RoomListener> = {};
 
@@ -57,9 +56,7 @@ export class Messenger {
 				const client = this.clients[message.client];
 
 				if (client) {
-					const order = this.orders[client.uid] ?? 0;
-					this.orders[client.uid] = order + 1;
-					client.send(JSON.stringify({ ...message.message, order }));
+					client.send(JSON.stringify(message.message));
 				}
 			} else if (message.type === 'error') {
 				const client = this.clients[message.client];
@@ -93,7 +90,6 @@ export class Messenger {
 		if (client.uid in this.clients) return;
 
 		this.clients[client.uid] = client;
-		this.orders[client.uid] = 0;
 
 		this.store(async (store) => {
 			const instances = await store.get('instances');
@@ -113,7 +109,6 @@ export class Messenger {
 
 	removeClient(uid: ClientID) {
 		delete this.clients[uid];
-		delete this.orders[uid];
 
 		this.store(async (store) => {
 			const instances = await store.get('instances');
@@ -233,13 +228,11 @@ export class Messenger {
 		this.messenger.publish(COLLAB_BUS, { type: 'room', room, ...message });
 	}
 
-	sendClient(client: ClientID, message: Omit<ServerMessage, 'order'>) {
+	sendClient(client: ClientID, message: ServerMessage) {
 		const localClient = this.clients[client];
 
 		if (localClient) {
-			const order = this.orders[client] ?? 0;
-			this.orders[client] = order + 1;
-			localClient.send(JSON.stringify({ ...message, order }));
+			localClient.send(JSON.stringify(message));
 		} else {
 			this.messenger.publish(COLLAB_BUS, { type: 'send', client, message });
 		}

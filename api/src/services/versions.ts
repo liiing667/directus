@@ -330,6 +330,7 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		const collectionInfo = getCollectionFromSchema(this.schema, collection);
 
 		let revisionDelta = await payloadService.prepareDelta(delta);
+		let savedRevisionId: PrimaryKey | null = null;
 
 		// Only store activity and revisions for versions associated with an item,
 		// and only when the underlying collection's tracking is enabled.
@@ -370,6 +371,7 @@ export class VersionsService extends ItemsService<ContentVersion> {
 						});
 
 						patchedExistingRevision = true;
+						savedRevisionId = latestRevision['id'] as PrimaryKey;
 					}
 				}
 
@@ -391,7 +393,7 @@ export class VersionsService extends ItemsService<ContentVersion> {
 					});
 
 					if (trackingAccountability === 'all') {
-						await revisionsService.createOne({
+						savedRevisionId = await revisionsService.createOne({
 							activity,
 							version: key,
 							collection,
@@ -419,6 +421,10 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			accountability: {
 				...this.accountability!,
 				admin: true,
+			},
+			bypassEmitAction: (params) => {
+				if (savedRevisionId !== null) params.meta['revision'] = savedRevisionId;
+				emitter.emitAction(params.event, params.meta, params.context);
 			},
 		});
 

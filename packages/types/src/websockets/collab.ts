@@ -139,6 +139,7 @@ export type BaseServerMessage =
 	  }
 	| {
 			action: typeof ACTION.SERVER.SAVE;
+			revision?: number | null;
 	  }
 	| {
 			action: typeof ACTION.SERVER.DELETE;

@@ -33,6 +33,7 @@ type LeaveMessage = Extract<ServerMessage, { action: typeof ACTION.SERVER.LEAVE 
 type UpdateMessage = Extract<ServerMessage, { action: typeof ACTION.SERVER.UPDATE }>;
 type FocusMessage = Extract<ServerMessage, { action: typeof ACTION.SERVER.FOCUS }>;
 type DiscardMessage = Extract<ServerMessage, { action: typeof ACTION.SERVER.DISCARD }>;
+type SaveMessage = Extract<ServerMessage, { action: typeof ACTION.SERVER.SAVE }>;
 
 type NonInitServerAction = Exclude<ServerMessage['action'], typeof ACTION.SERVER.INIT>;
 
@@ -132,8 +133,20 @@ export function useCollab(
 	const focused = ref<Record<ClientID, string>>({});
 	const collidingLocalChanges = ref<Item | undefined>();
 	const eventHandlers: RemoveEventHandler[] = [];
-	let largestUpdateOrder = 0;
+	// Highest observed order per field, so a late stale broadcast for one field can never
+	// overwrite a newer value of another field (or re-apply after a save confirmed it)
+	const largestFieldOrders: Record<string, number> = {};
+	// Highest persisted revision this room has confirmed; guards against out-of-order SAVE events
+	let largestConfirmedRevision: number | null = null;
 	const router = useRouter();
+
+	function resetOrderingGuards() {
+		for (const key of Object.keys(largestFieldOrders)) {
+			delete largestFieldOrders[key];
+		}
+
+		largestConfirmedRevision = null;
+	}
 
 	const collabCollision = computed(() => {
 		if (!collidingLocalChanges.value) return undefined;
@@ -203,6 +216,7 @@ export function useCollab(
 		connectionId.value = null;
 		users.value = [];
 		focused.value = {};
+		resetOrderingGuards();
 	}
 
 	const join = debounce(() => {
@@ -249,6 +263,7 @@ export function useCollab(
 		connectionId.value = null;
 		users.value = [];
 		focused.value = {};
+		resetOrderingGuards();
 	}
 
 	eventHandlers.push(
@@ -325,6 +340,9 @@ export function useCollab(
 
 		activeRooms[roomId.value] = (activeRooms[roomId.value] ?? 0) + 1;
 
+		// Fresh room session: re-base all ordering guards onto the server's current sequence
+		resetOrderingGuards();
+
 		if (!isMatch({ ...initialValues.value, ...edits.value }, message.changes)) {
 			if (!isEmpty(edits.value)) collidingLocalChanges.value = edits.value;
 			edits.value = message.changes;
@@ -367,11 +385,14 @@ export function useCollab(
 	}
 
 	function receiveUpdate(message: UpdateMessage) {
-		if (message.order > largestUpdateOrder) {
-			largestUpdateOrder = message.order;
-		} else {
+		const knownOrder = largestFieldOrders[message.field] ?? 0;
+
+		if (message.order <= knownOrder) {
+			// Late or duplicate broadcast for this field — keep the newer value
 			return;
 		}
+
+		largestFieldOrders[message.field] = message.order;
 
 		if (isEqual(message.changes, initialValues.value?.[message.field])) {
 			delete edits.value[message.field];
@@ -455,12 +476,29 @@ export function useCollab(
 			connectionId.value = null;
 			focused.value = {};
 			users.value = [];
+			resetOrderingGuards();
 
 			setTimeout(join, Math.random() * 1000 + 500);
 		}
 	}
 
-	async function receiveSave() {
+	async function receiveSave(message: SaveMessage) {
+		// Ignore a SAVE for an older persisted revision arriving after a newer one,
+		// otherwise a refreshed read would roll the confirmed value back
+		if (message.revision !== undefined && message.revision !== null) {
+			if (largestConfirmedRevision !== null && message.revision < largestConfirmedRevision) return;
+
+			largestConfirmedRevision = message.revision;
+		}
+
+		// SAVE is part of the room's ordered stream; mark every pending field as caught up so a
+		// stale UPDATE broadcast arriving after the save can't resurrect an already-confirmed value
+		for (const field of Object.keys(edits.value)) {
+			if ((largestFieldOrders[field] ?? 0) < message.order) {
+				largestFieldOrders[field] = message.order;
+			}
+		}
+
 		await getItem({ silent: true });
 
 		if (!initialValues.value) return;

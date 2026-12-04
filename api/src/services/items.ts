@@ -753,6 +753,7 @@ export class ItemsService<Item extends AnyItem = AnyItem, Collection extends str
 
 		const payload: Partial<AnyItem> = cloneDeep(data);
 		const nestedActionEvents: ActionEventParams[] = [];
+		const createdRevisions: PrimaryKey[] = [];
 
 		// Run all hooks that are attached to this event so the end user has the chance to augment the
 		// item that is about to be saved
@@ -947,6 +948,8 @@ export class ItemsService<Item extends AnyItem = AnyItem, Collection extends str
 
 					const revisionIDs = await revisionsService.createMany(revisions);
 
+					createdRevisions.push(...revisionIDs);
+
 					for (let i = 0; i < revisionIDs.length; i++) {
 						const revisionID = revisionIDs[i]!;
 
@@ -982,6 +985,7 @@ export class ItemsService<Item extends AnyItem = AnyItem, Collection extends str
 					payload: payloadWithPresets,
 					keys,
 					collection: this.collection,
+					revision: createdRevisions[0],
 				},
 				context: {
 					database: getDatabase(),

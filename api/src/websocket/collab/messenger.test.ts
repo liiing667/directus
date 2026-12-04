@@ -123,7 +123,6 @@ describe('Messenger', () => {
 			messenger.addClient(mockClient);
 
 			expect(messenger.clients['client-1']).toBe(mockClient);
-			expect(messenger.orders['client-1']).toBe(0);
 
 			await new Promise(process.nextTick);
 
@@ -161,7 +160,6 @@ describe('Messenger', () => {
 			messenger.removeClient('client-1');
 
 			expect(messenger.clients['client-1']).toBeUndefined();
-			expect(messenger.orders['client-1']).toBeUndefined();
 
 			// wait for store update
 			await new Promise(process.nextTick);
@@ -231,7 +229,7 @@ describe('Messenger', () => {
 			messenger.sendClient('local-1', message as any);
 
 			expect(mockBus.publish).not.toHaveBeenCalled();
-			expect(localClient.send).toHaveBeenCalledWith(JSON.stringify({ ...message, order: 0 }));
+			expect(localClient.send).toHaveBeenCalledWith(JSON.stringify(message));
 		});
 
 		test('terminateClient publishes to bus for remote clients', () => {

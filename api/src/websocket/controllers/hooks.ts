@@ -43,11 +43,12 @@ function registerActionHooks(modules: string[]) {
 			payload,
 		}));
 
-		registerAction(module + '.update', ({ keys, collection, payload = {} }) => ({
+		registerAction(module + '.update', ({ keys, collection, payload = {}, revision }) => ({
 			collection,
 			action: 'update',
 			keys,
 			payload,
+			revision,
 		}));
 
 		registerAction(module + '.delete', ({ keys, collection, payload = [] }) => ({

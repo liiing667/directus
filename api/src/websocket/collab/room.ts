@@ -173,12 +173,16 @@ type RoomData = {
 	changes: Item;
 	clients: RoomClient[];
 	focuses: Record<ClientID, string>;
+	order: number;
+	revision: number | null;
 };
 
 const roomDefaults = {
 	changes: {},
 	clients: [],
 	focuses: {},
+	order: 0,
+	revision: null,
 };
 
 /**
@@ -212,7 +216,7 @@ export class Room {
 		this.store = useStore<RoomData>(uid, roomDefaults);
 
 		this.onUpdateHandler = async (meta) => {
-			const { keys } = meta as { keys: PrimaryKey[] };
+			const { keys, revision } = meta as { keys: PrimaryKey[]; revision?: PrimaryKey | null };
 
 			const target = this.version ?? this.item;
 
@@ -220,6 +224,24 @@ export class Room {
 			if (target !== null && !keys.some((key) => String(key) === String(target))) return;
 
 			try {
+				// Ignore late events for an older persisted revision so a stale save can never
+				// roll back a newer confirmed value
+				if (revision !== undefined && revision !== null) {
+					const revisionId = Number(revision);
+
+					if (Number.isFinite(revisionId)) {
+						const knownRevision = await this.store((store) => store.get('revision'));
+
+						if (knownRevision !== null && revisionId < knownRevision) {
+							useLogger().debug(
+								`[Collab] Skipping stale revision ${revisionId} (current: ${knownRevision}) for ${this.getDisplayName()}`,
+							);
+
+							return;
+						}
+					}
+				}
+
 				const schema = await getSchema();
 
 				const result = await (async () => {
@@ -266,12 +288,20 @@ export class Room {
 
 					await store.set('changes', changes);
 
+					// Persist the revision this room has reconciled to. The outbound SAVE gets
+					// its room-scoped order assigned at the send boundary like every broadcast.
+					if (revision !== undefined && revision !== null) {
+						const revisionId = Number(revision);
+						if (Number.isFinite(revisionId)) await store.set('revision', revisionId);
+					}
+
 					return await store.get('clients');
 				});
 
 				for (const client of clients) {
-					this.send(client.uid, {
+					await this.send(client.uid, {
 						action: ACTION.SERVER.SAVE,
+						revision: revision === undefined || revision === null ? null : Number(revision),
 					});
 				}
 			} catch (err) {
@@ -318,6 +348,8 @@ export class Room {
 			await store.set('changes', this.initialChanges ?? {});
 			await store.set('clients', []);
 			await store.set('focuses', {});
+			await store.set('order', roomDefaults.order);
+			await store.set('revision', roomDefaults.revision);
 		});
 	}
 
@@ -423,7 +455,7 @@ export class Room {
 			knex,
 		});
 
-		this.send(client.uid, {
+		await this.send(client.uid, {
 			action: ACTION.SERVER.INIT,
 			collection: this.collection,
 			item: this.item,
@@ -467,7 +499,7 @@ export class Room {
 			}
 		});
 
-		this.sendAll({
+		await this.sendAll({
 			action: ACTION.SERVER.LEAVE,
 			connection: uid,
 		});
@@ -489,6 +521,7 @@ export class Room {
 
 		const schema = await getSchema();
 		const knex = getDatabase();
+		const sends: Promise<unknown>[] = [];
 
 		for (const client of clients) {
 			if (client.uid === sender.uid) continue;
@@ -503,13 +536,17 @@ export class Room {
 
 			for (const field of Object.keys(changes)) {
 				if (field in sanitizedChanges) {
-					this.send(client.uid, {
+					sends.push(this.send(client.uid, {
 						action: ACTION.SERVER.UPDATE,
 						field,
 						changes: sanitizedChanges[field],
-					});
+					}));
 				}
 			}
+		}
+
+		for (const send of sends) {
+			await send;
 		}
 	}
 
@@ -527,6 +564,7 @@ export class Room {
 
 		const schema = await getSchema();
 		const knex = getDatabase();
+		const sends: Promise<unknown>[] = [];
 
 		for (const client of clients) {
 			if (client.uid === sender.uid) continue;
@@ -538,10 +576,14 @@ export class Room {
 
 			if (field && allowedFields !== null && !isFieldAllowed(allowedFields, field)) continue;
 
-			this.send(client.uid, {
+			sends.push(this.send(client.uid, {
 				action: ACTION.SERVER.DISCARD,
 				fields: [field],
-			});
+			}));
+		}
+
+		for (const send of sends) {
+			await send;
 		}
 	}
 
@@ -569,6 +611,7 @@ export class Room {
 
 		const schema = await getSchema();
 		const knex = getDatabase();
+		const sends: Promise<unknown>[] = [];
 
 		for (const client of clients) {
 			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
@@ -591,10 +634,14 @@ export class Room {
 				}
 			}
 
-			this.send(client.uid, {
+			sends.push(this.send(client.uid, {
 				action: ACTION.SERVER.DISCARD,
 				fields: uniq(sendFields),
-			});
+			}));
+		}
+
+		for (const send of sends) {
+			await send;
 		}
 	}
 
@@ -628,6 +675,7 @@ export class Room {
 
 		const schema = await getSchema();
 		const knex = getDatabase();
+		const sends: Promise<unknown>[] = [];
 
 		for (const client of result.clients!) {
 			if (client.uid === sender.uid) continue;
@@ -640,11 +688,15 @@ export class Room {
 			if (result.focusedField && allowedFields !== null && !isFieldAllowed(allowedFields, result.focusedField))
 				continue;
 
-			this.send(client.uid, {
+			sends.push(this.send(client.uid, {
 				action: ACTION.SERVER.FOCUS,
 				connection: sender.uid,
 				field,
-			});
+			}));
+		}
+
+		for (const send of sends) {
+			await send;
 		}
 
 		return true;
@@ -652,21 +704,28 @@ export class Room {
 
 	async sendAll(message: BaseServerMessage) {
 		for (const client of await this.getClients()) {
-			this.send(client.uid, message);
+			await this.send(client.uid, message);
 		}
 	}
 
 	async sendExcluding(message: BaseServerMessage, exclude: ClientID) {
 		for (const client of await this.getClients()) {
 			if (client.uid !== exclude) {
-				this.send(client.uid, message);
+				await this.send(client.uid, message);
 			}
 		}
 	}
 
 	send(client: ClientID, message: BaseServerMessage) {
-		// Route via Messenger for multi-instance scaling
-		this.messenger.sendClient(client, { ...message, type: WS_TYPE.COLLAB, room: this.uid });
+		// Attach the room-scoped monotonic order at the single outbound boundary so every
+		// broadcast type stays strictly ordered, including across multiple instances
+		return this.store(async (store) => {
+			const order = (await store.get('order')) + 1;
+			await store.set('order', order);
+
+			// Route via Messenger for multi-instance scaling
+			this.messenger.sendClient(client, { ...message, type: WS_TYPE.COLLAB, room: this.uid, order });
+		});
 	}
 
 	/**
@@ -707,6 +766,8 @@ export class Room {
 			await store.delete('changes');
 			await store.delete('clients');
 			await store.delete('focuses');
+			await store.delete('order');
+			await store.delete('revision');
 			return true;
 		});
 

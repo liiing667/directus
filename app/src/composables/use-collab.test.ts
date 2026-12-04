@@ -248,6 +248,112 @@ describe('useCollab', () => {
 		expect(edits.value.title).toBe('Latest');
 	});
 
+	test('tracks update order independently per field', async () => {
+		useCollab(collection, item, version, initialValues, edits, getItem);
+		emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'test-room',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '123',
+			changes: {},
+			users: [],
+			focuses: {},
+		});
+
+		// title reaches a high order
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.UPDATE,
+			room: 'test-room',
+			field: 'title',
+			changes: 'Title 10',
+			order: 10,
+		});
+
+		// A different field at a lower order must still be applied
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.UPDATE,
+			room: 'test-room',
+			field: 'status',
+			changes: 'published',
+			order: 3,
+		});
+
+		expect(edits.value.title).toBe('Title 10');
+		expect(edits.value.status).toBe('published');
+
+		// A late stale title update must not overwrite the newer value
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.UPDATE,
+			room: 'test-room',
+			field: 'title',
+			changes: 'Stale Title',
+			order: 9,
+		});
+
+		expect(edits.value.title).toBe('Title 10');
+	});
+
+	test('ignores save messages for an older persisted revision', async () => {
+		useCollab(collection, item, version, initialValues, edits, getItem);
+		emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'test-room',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '123',
+			changes: {},
+			users: [],
+			focuses: {},
+		});
+
+		// Newer revision confirmed first
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.SAVE,
+			room: 'test-room',
+			revision: 5,
+			order: 5,
+		});
+
+		expect(getItem).toHaveBeenCalledTimes(1);
+
+		// A late save for an older revision must not trigger another read
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.SAVE,
+			room: 'test-room',
+			revision: 4,
+			order: 6,
+		});
+
+		expect(getItem).toHaveBeenCalledTimes(1);
+
+		// A newer revision still goes through
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.SAVE,
+			room: 'test-room',
+			revision: 6,
+			order: 7,
+		});
+
+		expect(getItem).toHaveBeenCalledTimes(2);
+	});
+
 	test('reconciles M2O fields', async () => {
 		mockRelationsStore.getRelationForField.mockReturnValue({
 			related_collection: 'related_coll',
@@ -689,6 +795,7 @@ describe('useCollab', () => {
 			type: 'collab',
 			action: ACTION.SERVER.SAVE,
 			room: 'test-room',
+			order: 10,
 		});
 
 		expect(getItem).toHaveBeenCalled();
