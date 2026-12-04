@@ -624,6 +624,27 @@ export class McpOAuthService {
 		// Sign consent JWT with derived key
 		const consentKey = this.getConsentKey();
 
+		const requestHash = this.getAuthorizationRequestHash({
+			clientId,
+			redirectUri,
+			state,
+			codeChallenge,
+			codeChallengeMethod,
+		});
+		const stateHash = state ? this.hashToken(state) : requestHash;
+
+		// A completed (approved or denied) request must not render the consent page again.
+		// This keeps the authorization page in sync with the client's callback state when
+		// the same authorization URL is reopened or shared between windows.
+		if (await this.isAuthorizationRequestConsumed(clientId, stateHash)) {
+			throw new OAuthError(
+				400,
+				'invalid_request',
+				'Authorization request has already been processed',
+				true,
+			);
+		}
+
 		const signedParams = jwt.sign(
 			{
 				typ: CONSENT_JWT_TYP,
@@ -745,6 +766,19 @@ export class McpOAuthService {
 		// RFC 6749 Section 4.1.2.1: user denied the authorization request
 		// Form urlencoded sends "true"/"false" as strings
 		if (String(approved) !== 'true') {
+			// Denying is also a terminal outcome for this authorization request. Persist a
+			// tombstone so the same state + PKCE challenge can't be approved by a replay.
+			await this.consumeAuthorizationRequest({
+				clientId,
+				userId,
+				redirectUri,
+				resource: claims['resource'] as string,
+				codeChallenge: claims['code_challenge'] as string,
+				codeChallengeMethod: claims['code_challenge_method'] as string,
+				scope: claims['scope'] as string,
+				state,
+			});
+
 			return this.buildRedirectUrl(redirectUri, { error: 'access_denied' }, state, issuerUrl);
 		}
 
@@ -755,45 +789,173 @@ export class McpOAuthService {
 		// Store code (never store raw code)
 		const codeExpiry = new Date(Date.now() + env.MCP_OAUTH_AUTH_CODE_TTL);
 
-		await transaction(this.knex, async (trx) => {
-			await trx('directus_oauth_codes').insert({
-				id: crypto.randomUUID(),
-				code_hash: codeHash,
-				client: clientId,
-				user: userId,
-				redirect_uri: redirectUri,
-				resource: claims['resource'] as string,
-				code_challenge: claims['code_challenge'] as string,
-				code_challenge_method: claims['code_challenge_method'] as string,
-				scope: claims['scope'] as string,
-				expires_at: codeExpiry,
-			});
+		const stateHash = state ? this.hashToken(state) : null;
 
-			// Upsert consent record. Read-then-write race is benign: concurrent inserts hit the
-			// unique(user, client, redirect_uri) constraint, rolling back the loser's entire
-			// transaction (including the code insert). The user simply re-approves.
-			const existing = await trx('directus_oauth_consents')
-				.where({ user: userId, client: clientId, redirect_uri: redirectUri })
-				.first();
-
-			const now = new Date();
-
-			if (existing) {
-				await trx('directus_oauth_consents').where('id', existing['id']).update({ date_updated: now });
-			} else {
-				await trx('directus_oauth_consents').insert({
-					id: crypto.randomUUID(),
-					user: userId,
-					client: clientId,
-					redirect_uri: redirectUri,
-					scope: claims['scope'] as string,
-					date_created: now,
-					date_updated: now,
-				});
-			}
+		const requestHash = this.getAuthorizationRequestHash({
+			clientId,
+			redirectUri,
+			state,
+			codeChallenge: claims['code_challenge'] as string,
+			codeChallengeMethod: claims['code_challenge_method'] as string,
 		});
+		const stateKey = stateHash ?? requestHash;
+
+		if (await this.isAuthorizationRequestConsumed(clientId, stateKey)) {
+			throw new OAuthError(400, 'invalid_request', 'Authorization request has already been processed');
+		}
+
+		try {
+			await transaction(this.knex, async (trx) => {
+				await trx('directus_oauth_codes').insert({
+					id: crypto.randomUUID(),
+					code_hash: codeHash,
+					client: clientId,
+					user: userId,
+					redirect_uri: redirectUri,
+					resource: claims['resource'] as string,
+					code_challenge: claims['code_challenge'] as string,
+					code_challenge_method: claims['code_challenge_method'] as string,
+					scope: claims['scope'] as string,
+					expires_at: codeExpiry,
+					state_hash: stateKey,
+					request_hash: requestHash,
+				});
+
+				// Upsert consent record. Read-then-write race is benign: concurrent inserts hit the
+				// unique(user, client, redirect_uri) constraint, rolling back the loser's entire
+				// transaction (including the code insert). The user simply re-approves.
+				const existing = await trx('directus_oauth_consents')
+					.where({ user: userId, client: clientId, redirect_uri: redirectUri })
+					.first();
+
+				const now = new Date();
+
+				if (existing) {
+					await trx('directus_oauth_consents').where('id', existing['id']).update({ date_updated: now });
+				} else {
+					await trx('directus_oauth_consents').insert({
+						id: crypto.randomUUID(),
+						user: userId,
+						client: clientId,
+						redirect_uri: redirectUri,
+						scope: claims['scope'] as string,
+						date_created: now,
+						date_updated: now,
+					});
+				}
+			});
+		} catch (err) {
+			await this.rethrowIfAuthorizationRequestReplayed(err, requestHash);
+			throw err;
+		}
 
 		return this.buildRedirectUrl(redirectUri, { code: rawCode }, state, issuerUrl);
+	}
+
+	/**
+	 * Persist a terminal record for a denied authorization request. This consumes the
+	 * state + PKCE challenge pair so a replayed consent submission can't later mint a code.
+	 */
+	private async consumeAuthorizationRequest(params: {
+		clientId: string;
+		userId: string;
+		redirectUri: string;
+		resource: string;
+		codeChallenge: string;
+		codeChallengeMethod: string;
+		scope: string;
+		state: string | undefined;
+	}): Promise<void> {
+		const requestHash = this.getAuthorizationRequestHash({
+			clientId: params.clientId,
+			redirectUri: params.redirectUri,
+			state: params.state,
+			codeChallenge: params.codeChallenge,
+			codeChallengeMethod: params.codeChallengeMethod,
+		});
+
+		const stateHash = params.state ? this.hashToken(params.state) : requestHash;
+		const now = new Date();
+
+		try {
+			await transaction(this.knex, async (trx) => {
+				await trx('directus_oauth_codes').insert({
+					id: crypto.randomUUID(),
+					code_hash: this.hashToken(`denied:${requestHash}:${crypto.randomUUID()}`),
+					client: params.clientId,
+					user: params.userId,
+					redirect_uri: params.redirectUri,
+					resource: params.resource,
+					code_challenge: params.codeChallenge,
+					code_challenge_method: params.codeChallengeMethod,
+					scope: params.scope,
+					expires_at: now,
+					used_at: now,
+					state_hash: stateHash,
+					request_hash: requestHash,
+				});
+			});
+		} catch (err) {
+			await this.rethrowIfAuthorizationRequestReplayed(err, requestHash);
+			throw err;
+		}
+	}
+
+	/**
+	 * Bind a single authorization callback to one state + PKCE challenge pair.
+	 * The resulting hash is unique per client redirect and is persisted with the
+	 * authorization code so replaying the callback fails on the unique constraint.
+	 */
+	private getAuthorizationRequestHash(params: {
+		clientId: string;
+		redirectUri: string;
+		state: string | undefined;
+		codeChallenge: string;
+		codeChallengeMethod: string;
+	}): string {
+		return this.hashToken(
+			[
+				params.clientId,
+				params.redirectUri,
+				params.codeChallengeMethod,
+				params.codeChallenge,
+				params.state ? this.hashToken(params.state) : '',
+			].join('\n'),
+		);
+	}
+
+	private async rethrowIfAuthorizationRequestReplayed(err: unknown, requestHash: string): Promise<void> {
+		const isReplay =
+			err instanceof RecordNotUniqueError ||
+			(await translateDatabaseError(err, { request_hash: requestHash })) instanceof RecordNotUniqueError;
+
+		if (isReplay) {
+			throw new OAuthError(400, 'invalid_request', 'Authorization request has already been processed');
+		}
+	}
+
+	/**
+	 * Best-effort pre-check for an already-issued or denied authorization request.
+	 * The unique indexes on (`client`, `state_hash`) and `request_hash` remain the
+	 * authoritative concurrency guards.
+	 */
+	private async isAuthorizationRequestConsumed(clientId: string, stateHash: string): Promise<boolean> {
+		try {
+			const existing = await this.knex('directus_oauth_codes')
+				.where({ client: clientId, state_hash: stateHash })
+				.first();
+
+			return Boolean(existing);
+		} catch (err) {
+			// Some tests and read-only replicas don't expose the codes table. Don't fail
+			// authorization just because this defense-in-depth lookup is unavailable.
+			useLogger().debug(
+				{ client_id: clientId, state_hash: stateHash, error: err instanceof Error ? err.message : String(err) },
+				'MCP OAuth authorization request replay pre-check unavailable',
+			);
+
+			return false;
+		}
 	}
 
 	/**
@@ -877,9 +1039,25 @@ export class McpOAuthService {
 		// 3. Hash incoming code and look up by code_hash (read-only, outside transaction)
 		const codeHash = this.hashToken(params.code);
 
-		const codeRecord = await this.knex('directus_oauth_codes').where({ code_hash: codeHash }).first();
+		const codeRecord = await this.knex('directus_oauth_codes')
+			.where({ code_hash: codeHash })
+			.whereNull('used_at')
+			.first();
 
 		if (!codeRecord) {
+			throw new OAuthError(400, 'invalid_grant', 'Authorization code is invalid or has expired');
+		}
+
+		// Defensive replay check. The atomic UPDATE below is the authoritative guard,
+		// but a used record should never be exchanged even if it was read before the
+		// concurrent winner committed.
+		if (codeRecord['used_at']) {
+			logger.warn({ code_hash: codeHash }, 'Authorization code already used');
+
+			if (isAuthenticatedConfidentialClient) {
+				await this.revokeGrantByCodeHash(this.knex, codeHash, resolvedClientId);
+			}
+
 			throw new OAuthError(400, 'invalid_grant', 'Authorization code is invalid or has expired');
 		}
 
