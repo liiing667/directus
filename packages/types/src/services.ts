@@ -17,7 +17,13 @@ import type { Field, RawField, Type } from './fields.js';
 import type { BusboyFileStream, File } from './files.js';
 import type { FlowRaw, OperationRaw } from './flows.js';
 import type { GQLScope, GraphQLParams } from './graphql.js';
-import type { ImportBatchOptions, ImportBatchResult, ImportCollectionData } from './import.js';
+import type {
+	ImportBatchOptions,
+	ImportBatchResult,
+	ImportCollectionData,
+	ImportCsvBatch,
+	ImportCsvBatchOptions,
+} from './import.js';
 import type { Item, MutationOptions, PrimaryKey, QueryOptions } from './items.js';
 import type { EmailOptions } from './mail.js';
 import type { CachedResult, DeepPartial } from './misc.js';
@@ -267,6 +273,14 @@ interface ImportService {
 	importJSON(collection: string, stream: Readable): Promise<void>;
 	importCSV(collection: string, stream: Readable): Promise<void>;
 	importBatch(input: ImportCollectionData[], options?: ImportBatchOptions): Promise<ImportBatchResult>;
+	importCSVBatchRecovery(
+		collection: string,
+		mimetype: string,
+		stream: Readable,
+		options?: ImportCsvBatchOptions,
+	): Promise<ImportCsvBatch>;
+	getCSVBatch(batchId: string): Promise<ImportCsvBatch>;
+	listCSVBatches(collection?: string): Promise<ImportCsvBatch[]>;
 }
 
 /**

@@ -24,6 +24,7 @@ import { transaction } from '../utils/transaction.js';
 import { Url } from '../utils/url.js';
 import { userName } from '../utils/user-name.js';
 import { FilesService } from './files.js';
+import { IMPORT_BATCH_TABLE, markImportBatchExported } from './import/import-batch-store.js';
 import { NotificationsService } from './notifications.js';
 import { UsersService } from './users.js';
 
@@ -52,6 +53,7 @@ export class ExportService {
 		format: ExportFormat,
 		options?: {
 			file?: Partial<File>;
+			batchId?: string;
 		},
 	) {
 		const { createTmpFile } = await import('@directus/utils/node');
@@ -59,6 +61,18 @@ export class ExportService {
 
 		try {
 			if (!tmpFile) throw new Error('Failed to create temporary file for export');
+
+			let importBatch: Record<string, unknown> | undefined;
+
+			if (options?.batchId) {
+				importBatch = (await this.knex(IMPORT_BATCH_TABLE).where({ id: options.batchId }).first()) as
+					| Record<string, unknown>
+					| undefined;
+
+				if (!importBatch || importBatch['collection'] !== collection) {
+					throw new Error(`Unknown import batch "${options.batchId}" for collection "${collection}"`);
+				}
+			}
 
 			const mimeTypes = {
 				csv: 'text/csv',
@@ -181,6 +195,10 @@ export class ExportService {
 
 			const savedFile = await filesService.uploadOne(createReadStream(tmpFile.path), fileWithDefaults);
 
+			if (options?.batchId) {
+				await markImportBatchExported(this.knex, options.batchId, String(savedFile), new Date().toISOString());
+			}
+
 			if (this.accountability?.user) {
 				const notificationsService = new NotificationsService({
 					schema: this.schema,
@@ -196,10 +214,15 @@ export class ExportService {
 
 				const href = new Url(env.PUBLIC_URL).addPath('admin', 'files', savedFile).toString();
 
+				const batchSummary = importBatch
+					? `\n\nImport batch ${String(importBatch['id']).slice(0, 8)}: ${Number(importBatch['succeeded_count'] ?? 0) + Number(importBatch['reused_count'] ?? 0)} rows recovered or created, ${Number(importBatch['failed_count'] ?? 0)} failed.`
+					: '';
+
 				const message = `
 Hello ${userName(user)},
 
 Your export of ${collection} is ready. <a href="${href}">Click here to view.</a>
+${batchSummary}
 `;
 
 				await notificationsService.createOne({

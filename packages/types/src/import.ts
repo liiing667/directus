@@ -31,3 +31,50 @@ export interface ImportBatchResult {
 	mode: ImportBatchMode;
 	collections: Record<string, ImportBatchCollectionResult>;
 }
+
+export type ImportCsvBatchStatus = 'processing' | 'completed' | 'partial' | 'failed';
+
+export type ImportCsvRowStatus = 'pending' | 'succeeded' | 'reused' | 'failed';
+
+export interface ImportCsvRowPlan {
+	rowNumber: number;
+	data: Record<string, unknown>;
+	checksum: string;
+}
+
+export interface ImportCsvBatchRow extends ImportCsvRowPlan {
+	id: string;
+	batchId: string;
+	status: ImportCsvRowStatus;
+	primaryKey: PrimaryKey | null;
+	error: string | null;
+	attempts: number;
+	createdAt: string;
+	updatedAt: string;
+	processedAt: string | null;
+}
+
+export interface ImportCsvBatch {
+	id: string;
+	collection: string;
+	mode: ImportBatchMode;
+	status: ImportCsvBatchStatus;
+	sourceHash: string;
+	totalRows: number;
+	succeededCount: number;
+	reusedCount: number;
+	failedCount: number;
+	collectionTotal: number | null;
+	exportFileId: PrimaryKey | null;
+	exportedAt: string | null;
+	error: string | null;
+	createdAt: string;
+	updatedAt: string;
+	completedAt: string | null;
+	rows: ImportCsvBatchRow[];
+}
+
+export interface ImportCsvBatchOptions {
+	batchId?: string;
+	mode?: ImportBatchMode;
+}

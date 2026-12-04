@@ -1,0 +1,29 @@
+get:
+  summary: List CSV Import Batches for a Collection
+  description: Returns recent persisted CSV recovery batch reports for the requested collection.
+  operationId: listImportCsvBatches
+  parameters:
+    - description: Collection identifier
+      in: path
+      name: collection
+      required: true
+      schema:
+        type: string
+  responses:
+    '200':
+      description: Import batch reports
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                type: array
+                items:
+                  $ref: '../../components/ImportCsvBatch.yaml'
+    '401':
+      $ref: '../../openapi.yaml#/components/responses/UnauthorizedError'
+    '403':
+      $ref: '../../openapi.yaml#/components/responses/ForbiddenError'
+  tags:
+    - Utilities

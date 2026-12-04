@@ -274,6 +274,10 @@ paths:
     $ref: './paths/utils/import-batch.yaml'
   /utils/import/{collection}:
     $ref: './paths/utils/import.yaml'
+  /utils/import/batches/{batchId}:
+    $ref: './paths/utils/import-batch-report.yaml'
+  /utils/import/{collection}/batches:
+    $ref: './paths/utils/import-collection-batches.yaml'
   /utils/export/{collection}:
     $ref: './paths/utils/export.yaml'
   /utils/cache/clear:
@@ -311,6 +315,8 @@ components:
       $ref: './components/field.yaml'
     Files:
       $ref: './components/file.yaml'
+    ImportCsvBatch:
+      $ref: './components/ImportCsvBatch.yaml'
     Flows:
       $ref: './components/flow.yaml'
     Folders:

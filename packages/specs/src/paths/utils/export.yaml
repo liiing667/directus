@@ -20,6 +20,10 @@ post:
               enum: ['csv', 'csv_utf8', 'xml', 'json', 'yaml']
             query:
               $ref: '../../openapi.yaml#/components/schemas/Query'
+            batchId:
+              description:
+                Optional resumable CSV import batch to link the resulting export file and notification report to.
+              type: string
             file:
               description: Optional file metadata to apply to the created file.
               allOf:

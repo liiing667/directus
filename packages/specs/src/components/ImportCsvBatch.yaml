@@ -1,0 +1,96 @@
+type: object
+required:
+  - id
+  - collection
+  - mode
+  - status
+  - sourceHash
+  - totalRows
+  - succeededCount
+  - reusedCount
+  - failedCount
+  - rows
+  - createdAt
+  - updatedAt
+properties:
+  id:
+    type: string
+  collection:
+    type: string
+  mode:
+    type: string
+    enum: [add, merge]
+  status:
+    type: string
+    enum: [processing, completed, partial, failed]
+  sourceHash:
+    type: string
+  totalRows:
+    type: integer
+  succeededCount:
+    type: integer
+  reusedCount:
+    type: integer
+  failedCount:
+    type: integer
+  collectionTotal:
+    type: integer
+    nullable: true
+  exportFileId:
+    type: string
+    nullable: true
+  exportedAt:
+    type: string
+    format: date-time
+    nullable: true
+  error:
+    type: string
+    nullable: true
+  createdAt:
+    type: string
+    format: date-time
+  updatedAt:
+    type: string
+    format: date-time
+  completedAt:
+    type: string
+    format: date-time
+    nullable: true
+  rows:
+    type: array
+    items:
+      type: object
+      required: [id, batchId, rowNumber, data, checksum, status, attempts]
+      properties:
+        id:
+          type: string
+        batchId:
+          type: string
+        rowNumber:
+          type: integer
+        data:
+          type: object
+          additionalProperties: true
+        checksum:
+          type: string
+        status:
+          type: string
+          enum: [pending, succeeded, reused, failed]
+        primaryKey:
+          type: [string, integer]
+          nullable: true
+        error:
+          type: string
+          nullable: true
+        attempts:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        processedAt:
+          type: string
+          format: date-time
+          nullable: true

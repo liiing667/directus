@@ -85,7 +85,7 @@ router.post(
 	'/import/:collection',
 	collectionExists,
 	collectionActive(),
-	asyncHandler(async (req, res) => {
+	asyncHandler(async (req, res, next) => {
 		const service = new ImportService({
 			accountability: req.accountability,
 			schema: req.schema,
@@ -95,6 +95,24 @@ router.post(
 		// imports are made safe against responding before the body is read by the service itself, which
 		// spools the upload to a temp file before it detaches (see ImportService.import).
 		const { mimetype, stream } = await readMultipartFile(req, { maxFileSize: env.IMPORT_MAX_FILE_SIZE });
+
+		if (queryFlag(req.query['recovery'])) {
+			const mode = String(req.query['mode'] ?? 'add');
+
+			if (mode !== 'add' && mode !== 'merge') {
+				throw new InvalidQueryError({ reason: `"mode" must be one of ["add", "merge"]` });
+			}
+
+			const batchId = typeof req.query['batchId'] === 'string' ? req.query['batchId'] : undefined;
+			const batch = await service.importCSVBatchRecovery(req.params['collection']!, mimetype, stream, {
+				batchId,
+				mode: mode as 'add' | 'merge',
+			});
+
+			res.status(batch.status === 'completed' ? 200 : 207);
+			res.locals['payload'] = { data: batch };
+			return next();
+		}
 
 		await service.import(req.params['collection']!, mimetype, stream, {
 			background: queryFlag(req.query['background']),
@@ -141,6 +159,38 @@ router.post(
 	respond,
 );
 
+router.get(
+	'/import/batches/:batchId',
+	asyncHandler(async (req, res, next) => {
+		const service = new ImportService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const batch = await service.getCSVBatch(req.params['batchId']!);
+		res.locals['payload'] = { data: batch };
+		return next();
+	}),
+	respond,
+);
+
+router.get(
+	'/import/:collection/batches',
+	collectionExists,
+	collectionActive('read'),
+	asyncHandler(async (req, res, next) => {
+		const service = new ImportService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const batches = await service.listCSVBatches(req.params['collection']!);
+		res.locals['payload'] = { data: batches };
+		return next();
+	}),
+	respond,
+);
+
 router.post(
 	'/export/:collection',
 	collectionExists,
@@ -164,6 +214,7 @@ router.post(
 		// We're not awaiting this, as it's supposed to run async in the background
 		service.exportToFile(req.params['collection']!, sanitizedQuery, req.body.format, {
 			file: req.body.file,
+			batchId: typeof req.body.batchId === 'string' ? req.body.batchId : undefined,
 		});
 
 		return next();

@@ -21,6 +21,8 @@ import type {
 	ImportBatchMode,
 	ImportBatchOptions,
 	ImportBatchResult,
+	ImportCsvBatch,
+	ImportCsvBatchOptions,
 	ImportCollectionData,
 	MutationOptions,
 	PrimaryKey,
@@ -42,15 +44,25 @@ import { createMutationTracker } from '../../utils/create-mutation-tracker.js';
 import { destroyPipedStream } from '../../utils/destroy-piped-stream.js';
 import { createErrorTracker } from '../../utils/error-tracker.js';
 import { getService } from '../../utils/get-service.js';
-import { setDeep } from '../../utils/set-deep.js';
 import { shouldClearCache } from '../../utils/should-clear-cache.js';
 import { useStore } from '../../utils/store.js';
 import { transaction } from '../../utils/transaction.js';
 import { userName } from '../../utils/user-name.js';
 import { NotificationsService } from '../notifications.js';
 import { UsersService } from '../users.js';
+import {
+	createImportBatch,
+	createBatchSourceHash,
+	createRowChecksum,
+	getImportBatch,
+	insertImportBatchRows,
+	listImportBatches,
+	updateImportBatch,
+	updateImportBatchRow,
+} from './import-batch-store.js';
 import { keyExists } from './key-exists.js';
 import { normalizeKey } from './normalize-key.js';
+import { createCsvRowObject, parseCsvRows } from './parse-csv-rows.js';
 import { remapForeignKeys, remapValue, resolveTarget } from './remap-foreign-keys.js';
 import { validateFlatData } from './validate-flat-data.js';
 
@@ -72,6 +84,60 @@ export class ImportService {
 		this.knex = options.knex || getDatabase();
 		this.accountability = options.accountability || null;
 		this.schema = options.schema;
+	}
+
+	private async assertImportAccess(collection: string): Promise<void> {
+		if (this.accountability?.admin !== true && isSystemCollection(collection)) {
+			throw new ForbiddenError();
+		}
+
+		if (!this.accountability) return;
+
+		await validateAccess(
+			{
+				accountability: this.accountability,
+				action: 'create',
+				collection,
+			},
+			{
+				schema: this.schema,
+				knex: this.knex,
+			},
+		);
+
+		await validateAccess(
+			{
+				accountability: this.accountability,
+				action: 'update',
+				collection,
+			},
+			{
+				schema: this.schema,
+				knex: this.knex,
+			},
+		);
+	}
+
+	private async assertImportReadAccess(collection: string): Promise<void> {
+		if (this.accountability?.admin === true) return;
+
+		if (isSystemCollection(collection)) {
+			throw new ForbiddenError();
+		}
+
+		if (this.accountability) {
+			await validateAccess(
+				{
+					accountability: this.accountability,
+					action: 'read',
+					collection,
+				},
+				{
+					schema: this.schema,
+					knex: this.knex,
+				},
+			);
+		}
 	}
 
 	private async acquireImportSlot(): Promise<void> {
@@ -108,35 +174,7 @@ export class ImportService {
 		stream: Readable,
 		options?: { background: boolean },
 	): Promise<void> {
-		if (this.accountability?.admin !== true && isSystemCollection(collection)) {
-			throw new ForbiddenError();
-		}
-
-		if (this.accountability) {
-			await validateAccess(
-				{
-					accountability: this.accountability,
-					action: 'create',
-					collection,
-				},
-				{
-					schema: this.schema,
-					knex: this.knex,
-				},
-			);
-
-			await validateAccess(
-				{
-					accountability: this.accountability,
-					action: 'update',
-					collection,
-				},
-				{
-					schema: this.schema,
-					knex: this.knex,
-				},
-			);
-		}
+		await this.assertImportAccess(collection);
 
 		if (['application/json', 'text/csv', 'application/vnd.ms-excel'].includes(mimetype) === false) {
 			throw new UnsupportedMediaTypeError({ mediaType: mimetype, where: 'file import' });
@@ -527,17 +565,9 @@ export class ImportService {
 								return;
 							}
 
-							// A CSV column header is a user-controlled object path (dotted headers create nested
-							// values). Build the row on a null-prototype object with `setDeep`, so a header like
-							// `toString.call` is just an own key and can never walk into (and corrupt) a shared
-							// builtin the way lodash `set` would. See GHSA-gwvv-rr68-cmv6.
-							const result: Record<string, unknown> = Object.create(null);
-
-							for (const field in obj) {
-								if (obj[field] !== undefined) {
-									setDeep(result, field, obj[field]);
-								}
-							}
+							// The helper builds dotted headers on a null-prototype object so user-controlled
+							// paths such as `toString.call` cannot corrupt a shared builtin (GHSA-gwvv-rr68-cmv6).
+							const result = createCsvRowObject(obj);
 
 							saveQueue.push({ data: result, rowNumber });
 						})
@@ -589,6 +619,319 @@ export class ImportService {
 				clearTimeout(timeout);
 			}
 		}).finally(() => removeTmpFile());
+	}
+
+	async importCSVBatchRecovery(
+		collection: string,
+		mimetype: string,
+		stream: Readable,
+		options: ImportCsvBatchOptions = {},
+	): Promise<ImportCsvBatch> {
+		await this.assertImportAccess(collection);
+
+		if (['application/json', 'text/csv', 'application/vnd.ms-excel'].includes(mimetype) === false) {
+			throw new UnsupportedMediaTypeError({ mediaType: mimetype, where: 'file import' });
+		}
+
+		const mode: ImportBatchMode = options.mode ?? 'add';
+
+		if (mode !== 'add' && mode !== 'merge') {
+			throw new InvalidQueryError({ reason: `"mode" must be one of ["add", "merge"]` });
+		}
+
+		await this.acquireImportSlot();
+
+		let tmpFile: TmpFile | undefined;
+
+		try {
+			const deadline = Date.now() + env.IMPORT_TIMEOUT;
+			tmpFile = await this.spoolToTmpFile(stream, deadline);
+			const parsedRows = await parseCsvRows(tmpFile.path, deadline);
+			const batchId = options.batchId?.trim() || randomUUID();
+			const existingBatch = await getImportBatch(this.knex, batchId);
+
+			if (existingBatch && existingBatch.collection !== collection) {
+				throw new InvalidPayloadError({
+					reason: `Import batch "${batchId}" belongs to collection "${existingBatch.collection}"`,
+				});
+			}
+
+			if (existingBatch) {
+				await this.reconcileCSVBatch(existingBatch, parsedRows, mode);
+			} else {
+				const now = new Date().toISOString();
+				const rows = parsedRows.map((row) => ({
+					id: randomUUID(),
+					batchId,
+					rowNumber: row.rowNumber,
+					data: row.data,
+					checksum: createRowChecksum(row.data),
+					status: 'pending' as const,
+					primaryKey: null,
+					error: null,
+					attempts: 0,
+					createdAt: now,
+					updatedAt: now,
+					processedAt: null,
+				}));
+
+				const batch: ImportCsvBatch = {
+					id: batchId,
+					collection,
+					mode,
+					status: 'processing',
+					sourceHash: createBatchSourceHash(rows.map((row) => row.checksum)),
+					totalRows: rows.length,
+					succeededCount: 0,
+					reusedCount: 0,
+					failedCount: 0,
+					collectionTotal: null,
+					exportFileId: null,
+					exportedAt: null,
+					error: null,
+					createdAt: now,
+					updatedAt: now,
+					completedAt: null,
+					rows,
+				};
+
+				await createImportBatch(this.knex, batch);
+			}
+
+			return await this.runCSVBatch(batchId);
+		} finally {
+			await tmpFile?.cleanup().catch(() => {
+				logger.warn(`Failed to cleanup temporary import batch file (${tmpFile?.path})`);
+			});
+			await this.releaseImportSlot();
+		}
+	}
+
+	async getCSVBatch(batchId: string): Promise<ImportCsvBatch> {
+		const batch = await getImportBatch(this.knex, batchId);
+
+		if (!batch) {
+			throw new InvalidPayloadError({ reason: `Import batch "${batchId}" was not found` });
+		}
+
+		await this.assertImportReadAccess(batch.collection);
+
+		return batch;
+	}
+
+	async listCSVBatches(collection?: string): Promise<ImportCsvBatch[]> {
+		if (collection) {
+			await this.assertImportReadAccess(collection);
+		} else if (this.accountability?.admin !== true) {
+			throw new ForbiddenError();
+		}
+
+		return await listImportBatches(this.knex, collection);
+	}
+
+	private async reconcileCSVBatch(
+		batch: ImportCsvBatch,
+		parsedRows: Array<{ rowNumber: number; data: Record<string, unknown> }>,
+		mode: ImportBatchMode,
+	): Promise<void> {
+		const now = new Date().toISOString();
+		const incomingByRow = new Map(parsedRows.map((row) => [row.rowNumber, row]));
+		const newRows: ImportCsvBatch['rows'] = [];
+
+		for (const row of batch.rows) {
+			const incoming = incomingByRow.get(row.rowNumber);
+			if (!incoming) continue;
+
+			const checksum = createRowChecksum(incoming.data);
+			const unchanged = checksum === row.checksum;
+			const wasSuccessful = row.status === 'succeeded' || row.status === 'reused';
+
+			if (wasSuccessful && unchanged) {
+				await updateImportBatchRow(this.knex, row.id, {
+					status: 'reused',
+					error: null,
+					updatedAt: now,
+				});
+				continue;
+			}
+
+			await updateImportBatchRow(this.knex, row.id, {
+				data: incoming.data,
+				checksum,
+				status: 'pending',
+				error: null,
+				updatedAt: now,
+			});
+		}
+
+		const existingRowNumbers = new Set(batch.rows.map((row) => row.rowNumber));
+
+		for (const row of parsedRows) {
+			if (existingRowNumbers.has(row.rowNumber)) continue;
+
+			newRows.push({
+				id: randomUUID(),
+				batchId: batch.id,
+				rowNumber: row.rowNumber,
+				data: row.data,
+				checksum: createRowChecksum(row.data),
+				status: 'pending',
+				primaryKey: null,
+				error: null,
+				attempts: 0,
+				createdAt: now,
+				updatedAt: now,
+				processedAt: null,
+			});
+		}
+
+		if (newRows.length > 0) {
+			await insertImportBatchRows(this.knex, newRows);
+		}
+
+		const latest = await getImportBatch(this.knex, batch.id);
+		const checksums = (latest?.rows ?? [...batch.rows, ...newRows]).map((row) => row.checksum);
+
+		await updateImportBatch(this.knex, batch.id, {
+			mode,
+			sourceHash: createBatchSourceHash(checksums),
+			totalRows: checksums.length,
+			status: 'processing',
+			error: null,
+			completedAt: null,
+			updatedAt: now,
+		});
+	}
+
+	private async runCSVBatch(batchId: string): Promise<ImportCsvBatch> {
+		const batch = await getImportBatch(this.knex, batchId);
+
+		if (!batch) {
+			throw new InvalidPayloadError({ reason: `Import batch "${batchId}" was not found` });
+		}
+
+		const nestedActionEvents: ActionEventParams[] = [];
+
+		await updateImportBatch(this.knex, batchId, {
+			status: 'processing',
+			error: null,
+			completedAt: null,
+			updatedAt: new Date().toISOString(),
+		});
+
+		const isSingleton = this.schema.collections[batch.collection]?.singleton ?? false;
+		const collectionOverview = this.schema.collections[batch.collection]!;
+		const pkField = collectionOverview.primary;
+		const pkOverview = collectionOverview.fields[pkField]!;
+		const isAutoIncrementPk =
+			['integer', 'bigInteger'].includes(pkOverview.type) && pkOverview.defaultValue === 'AUTO_INCREMENT';
+		const isUuidPk = pkOverview.type === 'uuid';
+
+		for (const row of batch.rows) {
+			if (row.status === 'succeeded' || row.status === 'reused') continue;
+
+			await updateImportBatchRow(this.knex, row.id, {
+				attempts: row.attempts + 1,
+				updatedAt: new Date().toISOString(),
+			});
+
+			try {
+				await transaction(this.knex, async (trx) => {
+					const service = getService(batch.collection, {
+						knex: trx,
+						schema: this.schema,
+						accountability: this.accountability,
+					});
+
+					const mutationOptions: MutationOptions = {
+						bypassEmitAction: (params) => nestedActionEvents.push(params),
+						autoPurgeCache: false,
+						autoPurgeSystemCache: false,
+					};
+
+					let primaryKey: PrimaryKey;
+
+					if (isSingleton) {
+						primaryKey = await service.upsertSingleton(row.data, mutationOptions);
+					} else if (batch.mode === 'add') {
+						const payload: Record<string, unknown> = { ...row.data };
+						const sourcePk = payload[pkField] as PrimaryKey | undefined;
+
+						if (isAutoIncrementPk) {
+							delete payload[pkField];
+						} else if (sourcePk != null && (await keyExists(trx, batch.collection, pkField, sourcePk))) {
+							if (isUuidPk) {
+								payload[pkField] = randomUUID();
+							} else {
+								throw new InvalidPayloadError({
+									reason: `Item with primary key "${String(sourcePk)}" in "${batch.collection}" conflicts with an existing record and can't be safely remapped (only uuid keys are regenerated)`,
+								});
+							}
+						}
+
+						primaryKey = await service.createOne(payload, mutationOptions);
+					} else {
+						primaryKey = await service.upsertOne(row.data, mutationOptions);
+					}
+
+					await updateImportBatchRow(trx, row.id, {
+						status: 'succeeded',
+						primaryKey,
+						error: null,
+						processedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+					});
+				});
+			} catch (error) {
+				const message = toArray(error)
+					.map((entry) => (entry instanceof Error ? entry.message : String(entry)))
+					.join('; ');
+
+				await updateImportBatchRow(this.knex, row.id, {
+					status: 'failed',
+					error: message || 'Unknown row import error',
+					processedAt: new Date().toISOString(),
+					updatedAt: new Date().toISOString(),
+				});
+			}
+		}
+
+		for (const nestedActionEvent of nestedActionEvents) {
+			emitter.emitAction(nestedActionEvent.event, nestedActionEvent.meta, nestedActionEvent.context);
+		}
+
+		const finalBatch = await getImportBatch(this.knex, batchId);
+		const rows = finalBatch?.rows ?? [];
+		const succeededCount = rows.filter((row) => row.status === 'succeeded').length;
+		const reusedCount = rows.filter((row) => row.status === 'reused').length;
+		const failedCount = rows.filter((row) => row.status === 'failed').length;
+		const status: ImportCsvBatch['status'] =
+			failedCount > 0 ? (succeededCount + reusedCount > 0 ? 'partial' : 'failed') : 'completed';
+
+		let collectionTotal: number | null = null;
+
+		try {
+			const countResult = await this.knex(batch.collection).count({ count: '*' });
+			collectionTotal = Number((countResult as Array<{ count?: number | string }>)[0]?.['count'] ?? 0);
+		} catch (error) {
+			logger.warn(error, `Failed to count collection ${batch.collection} for import batch report`);
+		}
+
+		await updateImportBatch(this.knex, batchId, {
+			status,
+			totalRows: rows.length,
+			succeededCount,
+			reusedCount,
+			failedCount,
+			collectionTotal,
+			completedAt: status === 'completed' ? new Date().toISOString() : null,
+			updatedAt: new Date().toISOString(),
+		});
+
+		const { cache } = getCache();
+		if (shouldClearCache(cache)) await cache.clear();
+
+		return (await getImportBatch(this.knex, batchId))!;
 	}
 
 	/**

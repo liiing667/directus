@@ -1,0 +1,29 @@
+get:
+  summary: Read CSV Import Batch
+  description: Returns the persisted plan, row states, errors, counts, and linked export task for a resumable CSV batch.
+  operationId: getImportCsvBatch
+  parameters:
+    - description: Batch identifier returned by the recovery import endpoint.
+      in: path
+      name: batchId
+      required: true
+      schema:
+        type: string
+  responses:
+    '200':
+      description: Import batch report
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                $ref: '../../components/ImportCsvBatch.yaml'
+    '400':
+      $ref: '../../openapi.yaml#/components/responses/BadRequestError'
+    '401':
+      $ref: '../../openapi.yaml#/components/responses/UnauthorizedError'
+    '403':
+      $ref: '../../openapi.yaml#/components/responses/ForbiddenError'
+  tags:
+    - Utilities

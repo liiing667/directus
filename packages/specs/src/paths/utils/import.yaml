@@ -17,6 +17,28 @@ post:
       required: false
       schema:
         type: boolean
+    - description: >-
+        When true, use the resumable CSV batch recovery flow. Rows are checkpointed with checksums and a corrected retry
+        with the same `batchId` reuses unchanged successful rows.
+      in: query
+      name: recovery
+      required: false
+      schema:
+        type: boolean
+    - description: Stable batch identifier used to resume a previous CSV recovery attempt.
+      in: query
+      name: batchId
+      required: false
+      schema:
+        type: string
+    - description: Write mode for recovery imports. `add` creates rows; `merge` upserts by primary key.
+      in: query
+      name: mode
+      required: false
+      schema:
+        type: string
+        enum: [add, merge]
+        default: add
   requestBody:
     content:
       multipart/form-data:
@@ -28,7 +50,23 @@ post:
               format: binary
   responses:
     '200':
-      description: Successful request (synchronous import completed, or background upload accepted)
+      description: Successful legacy import, background upload accepted, or completed recovery batch
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                $ref: '../../components/ImportCsvBatch.yaml'
+    '207':
+      description: Recovery batch completed with one or more failed rows while earlier rows were checkpointed.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data:
+                $ref: '../../components/ImportCsvBatch.yaml'
     '413':
       description: The uploaded file exceeds `IMPORT_MAX_FILE_SIZE`
   tags:
