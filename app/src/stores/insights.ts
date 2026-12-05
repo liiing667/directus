@@ -41,6 +41,20 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 	/** Runtime filter values */
 	const variables = ref<{ [field: string]: any }>({});
 
+	/**
+	 * Monotonic version shared by the runtime filters, the prepared panel queries/aggregations and
+	 * the cached panel data. Every state change that can alter a panel's query (filter edits,
+	 * variable changes) or invalidate previously fetched data (permission snapshot changes) bumps
+	 * it, so stale cache entries can never be rendered alongside freshly queried results.
+	 */
+	const queryVersion = ref(0);
+
+	/** Query version each cached panel result was fetched with */
+	const dataVersions = ref<{ [panel: string]: number }>({});
+
+	/** Permission snapshot version the panel cache is based on. Bumped whenever permissions change */
+	const permissionsVersion = ref(0);
+
 	/** Staged edits  */
 	const edits = reactive<{ create: CreatePanel[]; update: Partial<Panel>[]; delete: string[] }>({
 		create: [],
@@ -88,6 +102,8 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 		saving,
 		edits,
 		variables,
+		queryVersion,
+		permissionsVersion,
 		hydrate,
 		dehydrate,
 		clearCache,
@@ -96,6 +112,8 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 		getPanelsForDashboard,
 		isPanelInactive,
 		refresh,
+		refreshAll,
+		handlePermissionsChange,
 		stagePanelCreate,
 		stagePanelUpdate,
 		stagePanelDuplicate,
@@ -149,6 +167,7 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 		loading.value = [];
 		errors.value = {};
 		data.value = {};
+		dataVersions.value = {};
 	}
 
 	function clearEdits() {
@@ -168,6 +187,46 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 	async function refresh(dashboard: string) {
 		const panelsForDashboard = unref(panels).filter((panel) => panel.dashboard === dashboard);
 
+		// A manual/scheduled refresh re-queries with the current filter + permission snapshot
+		queryVersion.value += 1;
+
+		await loadDashboardPanels(dashboard, panelsForDashboard);
+	}
+
+	/**
+	 * Reload every loaded dashboard at once. Used after a permission snapshot change so no widget
+	 * keeps rendering data fetched under permissions that have since been revoked.
+	 */
+	async function refreshAll() {
+		const panelsByDashboard = new Map<string, Panel[]>();
+
+		for (const panel of unref(panels)) {
+			const dashboardPanels = panelsByDashboard.get(panel.dashboard) ?? [];
+			dashboardPanels.push(panel);
+			panelsByDashboard.set(panel.dashboard, dashboardPanels);
+		}
+
+		await Promise.all(
+			Array.from(panelsByDashboard.entries()).map(([dashboard, dashboardPanels]) =>
+				loadDashboardPanels(dashboard, dashboardPanels),
+			),
+		);
+	}
+
+	/**
+	 * React to a refreshed permission snapshot. The previous panel data was authorized against an
+	 * older snapshot, so it has to be purged and every widget reloaded regardless of whether the
+	 * new snapshot still grants access: panels whose collection is no longer readable come back
+	 * empty/errored instead of showing cached rows.
+	 */
+	async function handlePermissionsChange() {
+		permissionsVersion.value += 1;
+		queryVersion.value += 1;
+		clearCache();
+		await refreshAll();
+	}
+
+	async function loadDashboardPanels(dashboard: string, panelsForDashboard: Panel[]) {
 		await loadPanelData(panelsForDashboard);
 
 		if (lastLoaded.includes(dashboard) === false) {
@@ -181,6 +240,7 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 					.map(({ id }) => id);
 
 				data.value = omit(data.value, ...removedPanels);
+				dataVersions.value = omit(dataVersions.value, ...removedPanels);
 			}
 		}
 	}
@@ -209,6 +269,10 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 	) {
 		panels = toArray(panels);
 
+		// Snapshot the version this fetch is based on. If a filter/permission change bumps it while
+		// the request is in flight, the (now stale) response must not overwrite fresher cache state.
+		const fetchVersion = queryVersion.value;
+
 		const queries = new Map();
 
 		for (const panel of panels) {
@@ -218,12 +282,14 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 
 			if (hasEmptyRelation(panel)) {
 				data.value[panel.id] = {};
+				dataVersions.value[panel.id] = fetchVersion;
 				continue;
 			}
 
 			// Don't query a collection that can't be interacted with; the panel renders a notice instead
 			if (isPanelInactive(panel, req)) {
 				data.value[panel.id] = {};
+				dataVersions.value[panel.id] = fetchVersion;
 				continue;
 			}
 
@@ -259,6 +325,9 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 
 			const responses = await Promise.all(requests);
 
+			// A newer filter/permission snapshot triggered another fetch; drop this stale response
+			if (fetchVersion !== queryVersion.value) return;
+
 			const results: { [panel: string]: Item | Item[] } = {};
 
 			for (const { data } of responses) {
@@ -277,6 +346,11 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 			}
 
 			data.value = assign({}, data.value, results);
+			dataVersions.value = assign(
+				{},
+				dataVersions.value,
+				Object.fromEntries(Object.keys(results).map((panel) => [panel, fetchVersion])),
+			);
 
 			const succeededPanels = Object.keys(results);
 			errors.value = omit(errors.value, ...succeededPanels);
@@ -393,11 +467,16 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 			const panel = unref(panelsWithEdits).find((panel) => panel.id === id)!;
 			const panelType = unref(panelTypes).find((panelType) => panelType.id === panel.type)!;
 
+			// Use the merged panel options (staged edits applied on top of the saved options), not
+			// just the partial edit payload, so the comparison reflects the effective new query
 			const newQuery = panelType.query?.(
-				applyOptionsData(panelEdits.options ?? {}, unref(variables), panelType.skipUndefinedKeys),
+				applyOptionsData(panel.options ?? {}, unref(variables), panelType.skipUndefinedKeys),
 			);
 
-			if (JSON.stringify(oldQuery) !== JSON.stringify(newQuery)) loadPanelData(panel);
+			if (JSON.stringify(oldQuery) !== JSON.stringify(newQuery)) {
+				queryVersion.value += 1;
+				loadPanelData(panel);
+			}
 
 			// Clear relational variable cache if collection was changed
 			if (panel.type === 'relational-variable' && panelEdits.options?.collection && panel.options?.field) {
@@ -436,6 +515,7 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 		edits.update = edits.update.filter((updated) => updated.id !== panelKey);
 		edits.delete.push(panelKey);
 		data.value = omit(data.value, panelKey);
+		dataVersions.value = omit(dataVersions.value, panelKey);
 	}
 
 	async function saveChanges() {
@@ -465,8 +545,11 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 			await Promise.all(requests);
 			await hydrate();
 
+			queryVersion.value += 1;
+
 			// Remove cached data for the newly created panels
 			data.value = omit(data.value, ...edits.create.map(({ id }) => id));
+			dataVersions.value = omit(dataVersions.value, ...edits.create.map(({ id }) => id));
 
 			// Fetch data for panels that now exist in the dashboard (from create) but haven't been fetched yet
 			const panelsToLoad = unref(panelsWithEdits).filter(({ id }) => id in unref(data) === false);
@@ -490,16 +573,20 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 		// Find all panels that are using this variable in their options
 		const regex = new RegExp(`{{\\s*?${escapeStringRegexp(field)}\\s*?}}`);
 
-		const needReload = unref(panelsWithEdits).filter((panel) => {
+		const affectedPanels = unref(panelsWithEdits).filter((panel) => {
 			if (panel.id in unref(data) === false) return false;
 
 			const optionsString = JSON.stringify(panel.options ?? {});
 			const containsVariable = regex.test(optionsString);
-			if (!containsVariable) return false;
+			return containsVariable;
+		});
 
+		const needReload = affectedPanels.filter((panel) => {
 			const panelType = unref(panelTypes).find((panelType) => panelType.id === panel.type);
 			if (!panelType) return false;
 
+			// Compare the query under the previous filter values against the ones about to be set,
+			// so panels are only reloaded when the effective query actually changes
 			const oldQuery = panelType.query?.(
 				applyOptionsData(panel.options ?? {}, unref(variables), panelType.skipUndefinedKeys),
 			);
@@ -514,6 +601,9 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 		variables.value = newVariables;
 
 		if (needReload.length > 0) {
+			// The filter snapshot changed: invalidate the shared version so in-flight responses
+			// fetched with the old filter are discarded and cached results can't go stale
+			queryVersion.value += 1;
 			loadPanelData(needReload);
 		}
 	}

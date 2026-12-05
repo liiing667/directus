@@ -25,6 +25,7 @@ import { useItemPermissions } from '@/composables/use-permissions';
 import { useExtensions } from '@/extensions';
 import { router } from '@/router';
 import { useInsightsStore } from '@/stores/insights';
+import { usePermissionsStore } from '@/stores/permissions';
 import { pointOnLine } from '@/utils/point-on-line';
 import { PrivateViewHeaderBarActionButton } from '@/views/private';
 import { PrivateView } from '@/views/private';
@@ -42,6 +43,7 @@ const props = withDefaults(
 const { panels: panelsInfo } = useExtensions();
 
 const insightsStore = useInsightsStore();
+const permissionsStore = usePermissionsStore();
 
 const { loading, errors, data, saving, hasEdits, refreshIntervals, variables } = toRefs(insightsStore);
 
@@ -144,6 +146,19 @@ watch(
 	() => props.primaryKey,
 	() => {
 		insightsStore.refresh(props.primaryKey);
+	},
+);
+
+watch(
+	// The collection page hides a collection as soon as the permission snapshot changes. A
+	// dashboard kept open in another tab/view would otherwise keep rendering panel data cached
+	// under the old snapshot, so purge the cache and reload every widget on every snapshot change
+	// after the initial hydrate.
+	() => permissionsStore.version,
+	(newVersion, oldVersion) => {
+		if (oldVersion === undefined || newVersion === oldVersion) return;
+
+		insightsStore.handlePermissionsChange();
 	},
 );
 

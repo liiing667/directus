@@ -115,4 +115,31 @@ describe('actions', () => {
 			});
 		});
 	});
+
+	describe('snapshot version', () => {
+		it('should start at zero and increment on every hydrate', async () => {
+			const api = (await import('@/api')).default;
+			const permissionsStore = usePermissionsStore();
+
+			expect(permissionsStore.version).toBe(0);
+
+			vi.mocked(api.get).mockResolvedValueOnce({ data: { data: { test_collection: {} } } });
+			await permissionsStore.hydrate();
+			expect(permissionsStore.version).toBe(1);
+
+			vi.mocked(api.get).mockResolvedValueOnce({ data: { data: { test_collection: {} } } });
+			await permissionsStore.hydrate();
+			expect(permissionsStore.version).toBe(2);
+		});
+
+		it('should reset the version when dehydrated', () => {
+			const permissionsStore = usePermissionsStore();
+			permissionsStore.version = 3;
+
+			permissionsStore.dehydrate();
+
+			expect(permissionsStore.version).toBe(0);
+			expect(permissionsStore.permissions).toEqual({});
+		});
+	});
 });

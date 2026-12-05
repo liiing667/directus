@@ -224,4 +224,243 @@ describe('refresh action', () => {
 
 		expect(insightsStore.data['panel-1']).toEqual([[{ key: sentKeys[0] }], [{ key: sentKeys[1] }]]);
 	});
+
+	test('should bump the shared query version and reload a panel when a filter variable changes', async () => {
+		panelTypes.value = [
+			{
+				id: 'filtered-metric',
+				query: (options: Record<string, any>) => ({
+					collection: 'articles',
+					query: { aggregate: { count: ['*'] }, filter: options.filter ?? {} },
+				}),
+			},
+		];
+
+		const insightsStore = useInsightsStore();
+
+		(fetchAll as ReturnType<typeof vi.fn>).mockResolvedValueOnce([{ id: 'dashboard-1' }]).mockResolvedValueOnce([
+			{
+				id: 'panel-1',
+				dashboard: 'dashboard-1',
+				type: 'filtered-metric',
+				options: { collection: 'articles', filter: { status: { _eq: '{{ currentStatus }}' } } },
+			},
+		]);
+
+		await insightsStore.hydrate();
+
+		apiPost.mockImplementation(async (_url: string, { query }: { query: string }) => {
+			const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+			const data = Object.fromEntries(keys.map((key) => [`query_${key}`, [{ count: { '*': 1 } }]]));
+			return { data: { data } };
+		});
+
+		await insightsStore.refresh('dashboard-1');
+		const versionAfterRefresh = insightsStore.queryVersion;
+
+		insightsStore.setVariable('currentStatus', 'published');
+
+		// The filter snapshot changed, so the shared version advances and the outgoing query
+		// carries the resolved filter rather than the stale mustache placeholder
+		expect(insightsStore.queryVersion).toBe(versionAfterRefresh + 1);
+		const latestQuery = apiPost.mock.calls.at(-1)![1].query as string;
+		expect(latestQuery).toContain('published');
+		expect(latestQuery).not.toContain('{{ currentStatus }}');
+	});
+
+	test('should discard a stale in-flight response once a newer filter bumps the query version', async () => {
+		panelTypes.value = [
+			{
+				id: 'filtered-metric',
+				query: (options: Record<string, any>) => ({
+					collection: 'articles',
+					query: { aggregate: { count: ['*'] }, filter: options.filter ?? {} },
+				}),
+			},
+		];
+
+		const insightsStore = useInsightsStore();
+
+		(fetchAll as ReturnType<typeof vi.fn>).mockResolvedValueOnce([{ id: 'dashboard-1' }]).mockResolvedValueOnce([
+			{
+				id: 'panel-1',
+				dashboard: 'dashboard-1',
+				type: 'filtered-metric',
+				options: { collection: 'articles', filter: { status: { _eq: '{{ currentStatus }}' } } },
+			},
+		]);
+
+		await insightsStore.hydrate();
+
+		const respond =
+			(rows: unknown) =>
+			async (_url: string, { query }: { query: string }) => {
+				const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+				return { data: { data: Object.fromEntries(keys.map((key) => [`query_${key}`, rows])) } };
+			};
+
+		apiPost.mockImplementation(respond([{ count: { '*': 10 } }]));
+		await insightsStore.refresh('dashboard-1');
+		expect(insightsStore.data['panel-1']).toEqual([{ count: { '*': 10 } }]);
+
+		let resolveSlow: (value: unknown) => void = () => {};
+		apiPost
+			.mockImplementationOnce(() => new Promise((resolve) => (resolveSlow = resolve)))
+			.mockImplementation(respond([{ count: { '*': 4 } }]));
+
+		const slowRefresh = insightsStore.refresh('dashboard-1');
+		insightsStore.setVariable('currentStatus', 'published');
+
+		await vi.waitFor(() => expect(insightsStore.data['panel-1']).toEqual([{ count: { '*': 4 } }]));
+
+		// The slow request resolved against the older filter snapshot and must not overwrite fresh data
+		resolveSlow({ data: { data: { query_stale: [{ count: { '*': 999 } }] } } });
+		await slowRefresh;
+
+		expect(insightsStore.data['panel-1']).toEqual([{ count: { '*': 4 } }]);
+	});
+});
+
+describe('permission snapshot handling', () => {
+	test('should purge cached panel data and reload every widget when permissions change', async () => {
+		panelTypes.value = [
+			{
+				id: 'filtered-metric',
+				query: (options: Record<string, any>) => ({
+					collection: options.collection,
+					query: { aggregate: { count: ['*'] } },
+				}),
+			},
+		];
+
+		const insightsStore = useInsightsStore();
+
+		(fetchAll as ReturnType<typeof vi.fn>)
+			.mockResolvedValueOnce([{ id: 'dashboard-1' }])
+			.mockResolvedValueOnce([
+				{ id: 'panel-1', dashboard: 'dashboard-1', type: 'filtered-metric', options: { collection: 'articles' } },
+			]);
+
+		await insightsStore.hydrate();
+
+		apiPost.mockImplementation(async (_url: string, { query }: { query: string }) => {
+			const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+			return { data: { data: Object.fromEntries(keys.map((key) => [`query_${key}`, [{ count: { '*': 10 } }]])) } };
+		});
+
+		await insightsStore.refresh('dashboard-1');
+		expect(insightsStore.data['panel-1']).toBeDefined();
+
+		const queryVersionBefore = insightsStore.queryVersion;
+		const permissionVersionBefore = insightsStore.permissionsVersion;
+
+		// After read access is revoked the re-query returns no rows for the collection
+		apiPost.mockImplementation(async (_url: string, { query }: { query: string }) => {
+			const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+			return { data: { data: Object.fromEntries(keys.map((key) => [`query_${key}`, []])) } };
+		});
+
+		await insightsStore.handlePermissionsChange();
+
+		expect(insightsStore.permissionsVersion).toBe(permissionVersionBefore + 1);
+		expect(insightsStore.queryVersion).toBe(queryVersionBefore + 1);
+		expect(insightsStore.data['panel-1']).toEqual([]);
+	});
+
+	test('should reload panels across every dashboard, not only the currently open one', async () => {
+		panelTypes.value = [
+			{
+				id: 'filtered-metric',
+				query: (options: Record<string, any>) => ({
+					collection: options.collection,
+					query: { aggregate: { count: ['*'] } },
+				}),
+			},
+		];
+
+		const insightsStore = useInsightsStore();
+
+		(fetchAll as ReturnType<typeof vi.fn>)
+			.mockResolvedValueOnce([{ id: 'dashboard-1' }, { id: 'dashboard-2' }])
+			.mockResolvedValueOnce([
+				{ id: 'a', dashboard: 'dashboard-1', type: 'filtered-metric', options: { collection: 'articles' } },
+				{ id: 'b', dashboard: 'dashboard-2', type: 'filtered-metric', options: { collection: 'articles' } },
+			]);
+
+		await insightsStore.hydrate();
+
+		apiPost.mockImplementation(async (_url: string, { query }: { query: string }) => {
+			const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+			return { data: { data: Object.fromEntries(keys.map((key) => [`query_${key}`, []])) } };
+		});
+
+		await insightsStore.handlePermissionsChange();
+
+		const reloadedAliases = apiPost.mock.calls.flatMap((call) => [...String(call[1].query).matchAll(/query_(\w+)/g)]);
+
+		expect(reloadedAliases.length).toBeGreaterThanOrEqual(2);
+	});
+
+	test('should reset data and version bookkeeping together when the cache is cleared', () => {
+		const insightsStore = useInsightsStore();
+
+		insightsStore.data = { 'panel-1': [{ id: 1 }] };
+		insightsStore.errors = { 'panel-1': new Error('boom') };
+		insightsStore.loading = ['panel-1'];
+
+		insightsStore.clearCache();
+
+		expect(insightsStore.data).toEqual({});
+		expect(insightsStore.errors).toEqual({});
+		expect(insightsStore.loading).toEqual([]);
+	});
+
+	test('should reload and bump the version when a staged panel option edit changes the query', async () => {
+		panelTypes.value = [
+			{
+				id: 'filtered-metric',
+				query: (options: Record<string, any>) => ({
+					collection: options.collection,
+					query: { aggregate: { count: ['*'] }, filter: options.filter ?? {} },
+				}),
+			},
+		];
+
+		const insightsStore = useInsightsStore();
+
+		(fetchAll as ReturnType<typeof vi.fn>).mockResolvedValueOnce([{ id: 'dashboard-1' }]).mockResolvedValueOnce([
+			{
+				id: 'panel-1',
+				dashboard: 'dashboard-1',
+				type: 'filtered-metric',
+				// Saved panel has both a collection and a filter
+				options: { collection: 'articles', filter: { status: { _eq: 'draft' } } },
+			},
+		]);
+
+		await insightsStore.hydrate();
+
+		apiPost.mockImplementation(async (_url: string, { query }: { query: string }) => {
+			const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+			return { data: { data: Object.fromEntries(keys.map((key) => [`query_${key}`, []])) } };
+		});
+
+		// The panel editor stages the full merged panel (the saved options with the filter replaced),
+		// mirroring how panel-configuration.vue submits `assign({}, existing, edits)`
+		await insightsStore.refresh('dashboard-1');
+		const versionBefore = insightsStore.queryVersion;
+		const callsBefore = apiPost.mock.calls.length;
+
+		insightsStore.stagePanelUpdate({
+			id: 'panel-1',
+			edits: { options: { collection: 'articles', filter: { status: { _eq: 'published' } } } },
+		});
+
+		// The effective query changed, so a reload must have been issued and the version bumped
+		expect(apiPost.mock.calls.length).toBeGreaterThan(callsBefore);
+		expect(insightsStore.queryVersion).toBe(versionBefore + 1);
+		const reloadedQuery = apiPost.mock.calls.at(-1)![1].query as string;
+		expect(reloadedQuery).toContain('articles');
+		expect(reloadedQuery).toContain('published');
+	});
 });

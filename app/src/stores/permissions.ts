@@ -7,11 +7,18 @@ export const usePermissionsStore = defineStore({
 	id: 'permissionsStore',
 	state: () => ({
 		permissions: {} as CollectionAccess,
+		/**
+		 * Increments every time the permission snapshot is (re)hydrated. Consumers such as the
+		 * insights dashboard watch this to invalidate data fetched under an older snapshot, so
+		 * revoking collection access can't leave stale cached data on screen.
+		 */
+		version: 0,
 	}),
 	actions: {
 		async hydrate() {
 			const response = await api.get('/permissions/me');
 			this.permissions = response.data.data as CollectionAccess;
+			this.version += 1;
 		},
 		dehydrate() {
 			this.$reset();
