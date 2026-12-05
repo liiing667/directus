@@ -29,6 +29,11 @@ fields:
   - field: version
     width: half
 
+  - field: publish_sequence
+    width: half
+    readonly: true
+    hidden: true
+
 indexed:
   - field: parent
   - field: activity

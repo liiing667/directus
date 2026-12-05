@@ -81,7 +81,7 @@ const {
 });
 
 const incomingTooltipMessage = computed(() => {
-	if (props.mode === 'revision') return `${t('changes_made')} ${t('no_relational_data')}`;
+	if (props.mode === 'revision') return `${t('changes_made')} ${t('revision_alias_relations_not_included')}`;
 	if (comparisonData.value?.outdated) return t('published_updated_notice');
 	return undefined;
 });

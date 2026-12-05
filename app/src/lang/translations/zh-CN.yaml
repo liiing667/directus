@@ -369,6 +369,7 @@ revision_post_create: 这是新建条目后看起来的样子。
 revision_post_update: 这是更新后该条目的外观。
 changes_made: 下面是本次修订中所作的具体修改。
 no_relational_data: 请记住，此处不包括关系数据。
+revision_alias_relations_not_included: 多条记录关系（O2M、M2M、M2A）不会从该修订恢复；单个文件和 M2O 引用会一并回滚。
 junction_field_location: 交叉字段位置
 top: 顶部
 bottom: 底部
@@ -558,6 +559,11 @@ revision_delta_deleted: 已删除
 revision_delta_reverted: Reverted
 revision_delta_update_message: 此字段已更新，但由于安全原因，其值被隐藏。
 revision_delta_other: 修订版本
+publish_revision_number: 已发布修订 #{number}
+publish_conflict_title: 并发发布冲突
+publish_conflict_copy: 另一位编辑已发布更新的修订（{id}）。发生冲突的内容版本、文件引用和发布 revision 已保留，可恢复后发布。
+recover_publish_conflict: 恢复并发布
+discard_publish_conflict: 丢弃冲突
 revision_delta_by: '由 {user} 于 {date}'
 differences_count: '无差异 | 1 处差异 | {count} 处差异'
 presentation_text_values_cannot_be_reimported: '仅包含当前页面中展示的字段和数据，且无法被重新导入'
@@ -1740,6 +1746,8 @@ directus_collection:
   directus_presets: 书签/预设默认值
   directus_relations: 元数据和关系配置
   directus_revisions: 数据快照
+  directus_publish_conflicts: 可恢复的并发发布冲突
+  directus_publish_cursors: 按条目维护的发布修订游标
   directus_roles: 系统用户权限组
   directus_sessions: 用户会话信息
   directus_settings: 项目配置

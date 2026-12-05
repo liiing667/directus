@@ -1,0 +1,34 @@
+table: directus_publish_cursors
+
+fields:
+  - field: id
+    width: half
+
+  - field: collection
+    width: half
+
+  - field: item
+    width: half
+
+  - field: publish_sequence
+    width: half
+
+  - field: latest_revision_id
+    width: half
+
+  - field: latest_version_id
+    width: half
+
+  - field: date_created
+    width: half
+    special:
+      - date-created
+
+  - field: date_updated
+    width: half
+    special:
+      - date-updated
+
+indexed:
+  - field: collection
+  - field: item

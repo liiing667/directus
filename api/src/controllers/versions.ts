@@ -267,6 +267,8 @@ router.post(
 		const updatedItemKey = await service.promote(req.params['pk']!, {
 			mainHash: req.body?.mainHash,
 			fields: req.body?.['fields'],
+			force: req.body?.['force'] === true,
+			conflictId: req.body?.['conflictId'] ?? null,
 		});
 
 		res.locals['payload'] = { data: updatedItemKey || null };

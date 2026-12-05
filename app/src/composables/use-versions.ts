@@ -13,6 +13,8 @@ import { unexpectedError } from '@/utils/unexpected-error';
 export interface PublishVersionOptions {
 	mainHash?: string;
 	fields?: string[];
+	conflictId?: PrimaryKey | null;
+	force?: boolean;
 }
 
 export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, primaryKey: Ref<PrimaryKey | null>) {
@@ -198,6 +200,8 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 				throw Object.assign(error, {
 					versionDrift: true,
 					mainHash: driftError.extensions.mainHash as string,
+					conflictId: (driftError.extensions.conflictId as PrimaryKey | null | undefined) ?? null,
+					baseRevisionId: driftError.extensions.baseRevisionId ?? null,
 				});
 			}
 		}
@@ -297,6 +301,8 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 			const body: Record<string, any> = {};
 			if (mainHash !== undefined) body['mainHash'] = mainHash;
 			if (fields !== undefined) body['fields'] = fields;
+			if (options.conflictId !== undefined) body['conflictId'] = options.conflictId;
+			if (options.force !== undefined) body['force'] = options.force;
 
 			const {
 				data: { data: itemKey },

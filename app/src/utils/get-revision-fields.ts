@@ -1,5 +1,6 @@
 import type { Field } from '@directus/types';
 import {
+	isColumnBackedRelational,
 	isDateCreated,
 	isDateUpdated,
 	isHidden,
@@ -18,7 +19,7 @@ export function getRevisionFields(revisionFields: string[], fields: Field[]) {
 		if (isHidden(field) && isUserCreated(field)) return false;
 		if (isHidden(field) && isUserUpdated(field)) return false;
 
-		if (isRelational(field)) return false;
+		if (isRelational(field) && !isColumnBackedRelational(field)) return false;
 
 		return true;
 	});

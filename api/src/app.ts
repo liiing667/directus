@@ -43,6 +43,7 @@ import panelsRouter from './controllers/panels.js';
 import permissionsRouter from './controllers/permissions.js';
 import policiesRouter from './controllers/policies.js';
 import presetsRouter from './controllers/presets.js';
+import publishConflictsRouter from './controllers/publish-conflicts.js';
 import relationsRouter from './controllers/relations.js';
 import revisionsRouter from './controllers/revisions.js';
 import rolesRouter from './controllers/roles.js';
@@ -384,6 +385,7 @@ export default async function createApp(): Promise<express.Application> {
 	app.use('/permissions', permissionsRouter);
 	app.use('/policies', policiesRouter);
 	app.use('/presets', presetsRouter);
+	app.use('/publish-conflicts', publishConflictsRouter);
 	app.use('/translations', translationsRouter);
 	app.use('/relations', relationsRouter);
 	app.use('/revisions', revisionsRouter);

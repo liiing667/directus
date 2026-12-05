@@ -821,6 +821,7 @@ function usePublishActions() {
 	const comparisonModalActive = ref(false);
 	const confirmOverwriteActive = ref(false);
 	const pendingOverwriteHash = ref<string | null>(null);
+	const pendingConflictId = ref<PrimaryKey | null>(null);
 	const quitAfterPublish = ref(false);
 
 	const comparableVersion = computed(() => {
@@ -879,6 +880,13 @@ function usePublishActions() {
 
 			finalizePublishedItem();
 		} catch (error) {
+			if (error && typeof error === 'object' && 'versionDrift' in error) {
+				pendingOverwriteHash.value = (error as { mainHash: string }).mainHash;
+				pendingConflictId.value = (error as { conflictId?: PrimaryKey | null }).conflictId ?? null;
+				confirmOverwriteActive.value = true;
+				return;
+			}
+
 			handleVersionGone(error);
 		} finally {
 			comparisonModalActive.value = false;
@@ -909,6 +917,7 @@ function usePublishActions() {
 		} catch (error) {
 			if (error && typeof error === 'object' && 'versionDrift' in error) {
 				pendingOverwriteHash.value = (error as unknown as { mainHash: string }).mainHash;
+				pendingConflictId.value = (error as unknown as { conflictId?: PrimaryKey | null }).conflictId ?? null;
 				confirmOverwriteActive.value = true;
 				return;
 			}
@@ -923,9 +932,10 @@ function usePublishActions() {
 
 		const version = currentVersion.value as ContentVersionWithType;
 		const mainHash = pendingOverwriteHash.value;
+		const conflictId = pendingConflictId.value;
 
 		try {
-			const newItemKey = await publishVersion(version.id, { mainHash });
+			const newItemKey = await publishVersion(version.id, { mainHash, conflictId: conflictId ?? undefined });
 			if (!newItemKey) return;
 
 			if (deleteVersionsAllowed.value) await deleteVersion(version.id);
@@ -936,6 +946,7 @@ function usePublishActions() {
 		} finally {
 			confirmOverwriteActive.value = false;
 			pendingOverwriteHash.value = null;
+			pendingConflictId.value = null;
 		}
 	}
 

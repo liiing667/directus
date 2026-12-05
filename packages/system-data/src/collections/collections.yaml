@@ -65,6 +65,14 @@ data:
     note: $t:directus_collection.directus_revisions
     accountability: null
 
+  - collection: directus_publish_conflicts
+    note: $t:directus_collection.directus_publish_conflicts
+    accountability: null
+
+  - collection: directus_publish_cursors
+    note: $t:directus_collection.directus_publish_cursors
+    accountability: null
+
   - collection: directus_roles
     icon: supervised_user_circle
     note: $t:directus_collection.directus_roles

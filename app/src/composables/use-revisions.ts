@@ -116,6 +116,7 @@ export function useRevisions(
 						'id',
 						'collection',
 						'item',
+						'publish_sequence',
 						'activity.action',
 						'activity.timestamp',
 						'activity.user.id',

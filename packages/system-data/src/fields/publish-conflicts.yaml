@@ -1,0 +1,61 @@
+table: directus_publish_conflicts
+
+fields:
+  - field: id
+    width: half
+
+  - field: collection
+    width: half
+
+  - field: item
+    width: half
+
+  - field: version_id
+    width: half
+
+  - field: created_by
+    width: half
+
+  - field: requested_hash
+    hidden: true
+
+  - field: current_hash
+    hidden: true
+
+  - field: base_revision_id
+    width: half
+
+  - field: proposed_payload
+    hidden: true
+    special:
+      - cast-json
+
+  - field: selected_fields
+    hidden: true
+    special:
+      - cast-json
+
+  - field: status
+    width: half
+
+  - field: winner_revision_id
+    width: half
+
+  - field: resolved_by
+    width: half
+
+  - field: resolution
+    hidden: true
+
+  - field: date_created
+    width: half
+    special:
+      - date-created
+
+  - field: date_resolved
+    width: half
+
+indexed:
+  - field: collection
+  - field: item
+  - field: status

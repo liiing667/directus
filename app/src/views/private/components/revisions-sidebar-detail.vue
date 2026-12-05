@@ -9,14 +9,17 @@ import { useRoute } from 'vue-router';
 import { useSidebarStore } from '../private-view/stores/sidebar';
 import RevisionsDateGroup from './revisions-date-group.vue';
 import SidebarDetail from './sidebar-detail.vue';
+import VButton from '@/components/v-button.vue';
 import VDivider from '@/components/v-divider.vue';
 import VNotice from '@/components/v-notice.vue';
 import VPagination from '@/components/v-pagination.vue';
 import VProgressLinear from '@/components/v-progress-linear.vue';
+import api from '@/api';
 import { useRevisions } from '@/composables/use-revisions';
 import { useLicenseStore } from '@/stores/license';
 import type { Revision } from '@/types/revisions';
 import type { ContentVersionMaybeNew, ContentVersionWithType } from '@/types/versions';
+import { unexpectedError } from '@/utils/unexpected-error';
 import ComparisonModal from '@/views/private/components/comparison/comparison-modal.vue';
 
 const props = defineProps<{
@@ -45,6 +48,14 @@ const route = useRoute();
 const comparisonModalActive = ref(false);
 const currentRevision = ref<Revision | null>(null);
 const page = ref<number>(1);
+const publishConflicts = ref<
+	Array<{
+		id: string;
+		status: string;
+		current_hash?: string | null;
+	}>
+>([]);
+const resolvingConflictId = ref<string | null>(null);
 
 const isNewUnsavedVersion = computed(() => version.value?.id === '+');
 
@@ -71,6 +82,7 @@ onMounted(() => {
 	if (isNewUnsavedVersion.value) return;
 
 	getRevisionsCount();
+	void loadPublishConflicts();
 
 	if (open.value || sidebarStore.activeAccordionItem === 'revisions') {
 		getRevisions();
@@ -100,8 +112,54 @@ function onToggle(open: boolean) {
 	if (open && revisions.value === null) getRevisions();
 }
 
+async function loadPublishConflicts() {
+	try {
+		const response = await api.get('/publish-conflicts', {
+			params: {
+				filter: {
+					_and: [
+						{ collection: { _eq: props.collection } },
+						{ item: { _eq: String(props.primaryKey) } },
+						{ status: { _eq: 'open' } },
+					],
+				},
+				sort: '-date_created',
+				limit: 20,
+				fields: ['id', 'status', 'current_hash', 'date_created'],
+			},
+		});
+
+		publishConflicts.value = response.data.data ?? [];
+	} catch (error: any) {
+		// Older deployments or roles without the coordination collection permission should
+		// simply not show the optional conflict panel.
+		if (error?.response?.status === 403 || error?.response?.status === 404) {
+			publishConflicts.value = [];
+			return;
+		}
+
+		unexpectedError(error);
+	}
+}
+
+async function resolvePublishConflict(conflict: { id: string }, action: 'publish' | 'discard') {
+	resolvingConflictId.value = conflict.id;
+
+	try {
+		await api.post(`/publish-conflicts/${conflict.id}/resolve`, { action });
+		await Promise.all([loadPublishConflicts(), refresh()]);
+	} catch (error) {
+		unexpectedError(error);
+	} finally {
+		resolvingConflictId.value = null;
+	}
+}
+
 defineExpose({
-	refresh,
+	refresh: async (page = 0) => {
+		await refresh(page);
+		await loadPublishConflicts();
+	},
 });
 </script>
 
@@ -113,6 +171,38 @@ defineExpose({
 		:badge="!loadingCount && revisionsCount > 0 ? abbreviateNumber(revisionsCount) : undefined"
 		@toggle="onToggle"
 	>
+		<div v-if="publishConflicts.length > 0" class="publish-conflicts">
+			<VNotice
+				v-for="conflict in publishConflicts"
+				:key="conflict.id"
+				type="warning"
+				multiline
+				data-test="publish-conflict-card"
+			>
+				<template #title>{{ $t('publish_conflict_title') }}</template>
+				<div class="publish-conflict-copy">
+					{{ $t('publish_conflict_copy', { id: conflict.id.slice(0, 8) }) }}
+				</div>
+				<div class="publish-conflict-actions">
+					<VButton
+						small
+						:loading="resolvingConflictId === conflict.id"
+						@click="resolvePublishConflict(conflict, 'publish')"
+					>
+						{{ $t('recover_publish_conflict') }}
+					</VButton>
+					<VButton
+						small
+						secondary
+						:disabled="resolvingConflictId === conflict.id"
+						@click="resolvePublishConflict(conflict, 'discard')"
+					>
+						{{ $t('discard_publish_conflict') }}
+					</VButton>
+				</div>
+			</VNotice>
+		</div>
+
 		<VProgressLinear v-if="!revisions && loading" indeterminate />
 
 		<div v-else-if="revisionsCount === 0" class="empty">
@@ -195,5 +285,23 @@ defineExpose({
 	--v-notice-background-color: var(--theme--background-subdued);
 
 	margin-block-start: 0.875rem;
+}
+
+.publish-conflicts {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	margin-block-end: 1rem;
+}
+
+.publish-conflict-copy {
+	margin-block-start: 0.375rem;
+}
+
+.publish-conflict-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-block-start: 0.75rem;
 }
 </style>
