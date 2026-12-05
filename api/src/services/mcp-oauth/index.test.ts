@@ -993,6 +993,16 @@ describe('McpOAuthService', () => {
 			expect(decoded['client_id']).toBe(clientId);
 		});
 
+		it('does not render authorization again for an already processed state + PKCE request', async () => {
+			mockClientLookup(clientId);
+			tracker.on.select('directus_oauth_codes').response([{ id: crypto.randomUUID() }]);
+
+			await assertOAuthError(
+				() => service.validateAuthorization(validParams({ state: 'shared-state' }), userId, sessionHash),
+				{ error: 'invalid_request', redirectable: true },
+			);
+		});
+
 		it('accepts redirect_uris already deserialized by the database driver', async () => {
 			mockClientLookup(clientId, { redirect_uris: [TEST_REDIRECT_URI] });
 
@@ -1444,6 +1454,7 @@ describe('McpOAuthService', () => {
 
 		it('denial returns redirect URL with error=access_denied, state, iss', async () => {
 			mockClientLookup(clientId);
+			tracker.on.insert('directus_oauth_codes').response([]);
 
 			const signed = signConsent();
 			const url = await service.processDecision({ signed_params: signed, approved: false }, userId, sessionToken);
@@ -1607,6 +1618,58 @@ describe('McpOAuthService', () => {
 
 			const consentInserts = queryHistory('insert', 'directus_oauth_consents');
 			expect(consentInserts.length).toBe(0);
+		});
+
+		it('replayed authorization decision is rejected before a second code is inserted', async () => {
+			mockClientLookup(clientId);
+			tracker.on.select('directus_oauth_codes').response([{ id: crypto.randomUUID() }]);
+
+			const signed = signConsent();
+
+			await assertOAuthError(
+				() => service.processDecision({ signed_params: signed, approved: true }, userId, sessionToken),
+				{ error: 'invalid_request' },
+			);
+
+			expect(queryHistory('insert', 'directus_oauth_codes')).toHaveLength(0);
+		});
+
+		it('concurrent authorization decision loses on the request_hash unique constraint', async () => {
+			mockClientLookup(clientId);
+			tracker.on.select('directus_oauth_codes').response([]);
+			tracker.on
+				.insert('directus_oauth_codes')
+				.simulateError(
+					new Error('duplicate key value violates unique constraint "directus_oauth_codes_request_hash_unique"'),
+				);
+
+			mockTranslateDatabaseError.mockResolvedValue(
+				new RecordNotUniqueError({ collection: 'directus_oauth_codes', field: 'request_hash' }),
+			);
+
+			const signed = signConsent();
+
+			await assertOAuthError(
+				() => service.processDecision({ signed_params: signed, approved: true }, userId, sessionToken),
+				{ error: 'invalid_request' },
+			);
+		});
+
+		it('stores the callback request hash and state hash with the authorization code', async () => {
+			mockClientLookup(clientId);
+			tracker.on.select('directus_oauth_codes').response([]);
+			tracker.on.insert('directus_oauth_codes').response([]);
+			tracker.on.select('directus_oauth_consents').response([]);
+			tracker.on.insert('directus_oauth_consents').response([]);
+
+			const signed = signConsent({ state: 'shared-state' });
+			await service.processDecision({ signed_params: signed, approved: true }, userId, sessionToken);
+
+			const codeInsert = queryHistory('insert', 'directus_oauth_codes')[0]!;
+			const bindings = codeInsert.bindings;
+
+			expect(bindings).toContain(crypto.createHash('sha256').update('shared-state').digest('hex'));
+			expect(bindings.some((binding) => typeof binding === 'string' && binding.length === 64)).toBe(true);
 		});
 
 		it('code stored with PKCE challenge, user, client, redirect_uri, resource', async () => {
@@ -1868,6 +1931,16 @@ describe('McpOAuthService', () => {
 			await assertOAuthError(() => service.exchangeCode(validParams({ code_verifier: wrongVerifier }), context), {
 				error: 'invalid_grant',
 			});
+		});
+
+		it('code marked used in the database is rejected even if the burn update would succeed', async () => {
+			mockClientLookup(clientId);
+			mockCodeLookup({ used_at: new Date() });
+			tracker.on.update('directus_oauth_codes').response(1);
+
+			await assertOAuthError(() => service.exchangeCode(validParams(), context), { error: 'invalid_grant' });
+
+			expect(queryHistory('update', 'directus_oauth_codes')).toHaveLength(0);
 		});
 
 		it('expired code returns invalid_grant', async () => {
