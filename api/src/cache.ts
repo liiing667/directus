@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { useEnv } from '@directus/env';
 import type { SchemaOverview } from '@directus/types';
 import Keyv, { type KeyvOptions } from 'keyv';
+import { nanoid } from 'nanoid';
 import { useBus } from './bus/index.js';
 import { useLogger } from './logger/index.js';
 import { clearCache as clearPermissionCache } from './permissions/cache.js';
@@ -42,7 +43,36 @@ if (redisConfigAvailable()) {
 			await localSchemaCache?.clear();
 			memorySchemaCache = null;
 		}
+
+		// Keep the local permissions version in sync with the instance that triggered the change
+		await bumpPermissionsVersion();
 	});
+}
+
+const PERMISSIONS_VERSION_KEY = 'permissions-version';
+
+/**
+ * Version token that ties cached responses (dashboard filters, aggregations, exports) to the
+ * current permission snapshot. It rotates whenever the system cache is cleared, which happens on
+ * every permission/policy/role/access write, so responses cached under outdated permissions are
+ * no longer served.
+ */
+export async function getPermissionsVersion(): Promise<string> {
+	const { systemCache } = getCache();
+
+	let version = (await systemCache.get(PERMISSIONS_VERSION_KEY)) as string | undefined;
+
+	if (!version) {
+		version = nanoid();
+		await systemCache.set(PERMISSIONS_VERSION_KEY, version);
+	}
+
+	return version;
+}
+
+export async function bumpPermissionsVersion(): Promise<void> {
+	const { systemCache } = getCache();
+	await systemCache.set(PERMISSIONS_VERSION_KEY, nanoid());
 }
 
 export function getCache(): {
@@ -110,6 +140,8 @@ export async function clearSystemCache(opts?: {
 
 	// Since a lot of cached permission function rely on the schema it needs to be cleared as well
 	await clearPermissionCache();
+
+	await bumpPermissionsVersion();
 
 	messenger.publish<CacheMessage>('schemaChanged', {
 		autoPurgeCache: opts?.autoPurgeCache,

@@ -4,10 +4,10 @@ import type { Item } from '@directus/types';
 import { applyOptionsData, getSimpleHash, toArray } from '@directus/utils';
 import { AxiosResponse } from 'axios';
 import escapeStringRegexp from 'escape-string-regexp';
-import { assign, clone, get, isUndefined, mapKeys, omit, omitBy, pull, uniq } from 'lodash-es';
+import { assign, clone, get, isEmpty, isUndefined, mapKeys, omit, omitBy, pull, uniq } from 'lodash-es';
 import { nanoid } from 'nanoid';
 import { acceptHMRUpdate, defineStore } from 'pinia';
-import { computed, reactive, ref, unref } from 'vue';
+import { computed, reactive, ref, unref, watch } from 'vue';
 import api from '@/api';
 import { useExtensions } from '@/extensions';
 import { usePermissionsStore } from '@/stores/permissions';
@@ -77,6 +77,23 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 	});
 
 	const { panels: panelTypes } = useExtensions();
+
+	const permissionsStore = usePermissionsStore();
+
+	/**
+	 * Reload all loaded widgets when the user's permissions change (for example when a collection
+	 * read permission is revoked), so panels don't keep showing stale cached data
+	 */
+	watch(
+		() => permissionsStore.permissions,
+		(permissions) => {
+			if (isEmpty(permissions)) return;
+
+			for (const dashboard of lastLoaded) {
+				refresh(dashboard);
+			}
+		},
+	);
 
 	return {
 		dashboards,
@@ -334,12 +351,21 @@ export const useInsightsStore = defineStore('insightsStore', () => {
 	/**
 	 * Whether a panel reads from a collection that can't be interacted with. Covers the collection in
 	 * the panel's own settings as well as any extra collections its query pulls in, such as the
-	 * related collection behind a bar chart's x-axis display field.
+	 * related collection behind a bar chart's x-axis display field. A collection the user may no
+	 * longer read (permission revoked) counts as inactive too, so stale data isn't shown.
 	 */
 	function isPanelInactive(panel: Pick<Panel, 'options' | 'type'>, req = prepareQuery(panel)) {
-		if (isCollectionInactive(panel.options?.['collection'])) return true;
-		if (!req) return false;
-		return toArray(req).some(({ collection }) => isCollectionInactive(collection));
+		const { hasPermission } = usePermissionsStore();
+
+		const collections = [
+			panel.options?.['collection'],
+			...(req ? toArray(req).map(({ collection }) => collection) : []),
+		];
+
+		return collections.some(
+			(collection) =>
+				typeof collection === 'string' && (isCollectionInactive(collection) || !hasPermission(collection, 'read')),
+		);
 	}
 
 	function stagePanelCreate(panel: CreatePanel) {

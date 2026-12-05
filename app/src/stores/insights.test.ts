@@ -2,16 +2,20 @@ import type { Panel } from '@directus/extensions';
 import { createTestingPinia } from '@pinia/testing';
 import { setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import { useInsightsStore } from './insights';
 import { fetchAll } from '@/utils/fetch-all';
 import { unexpectedError } from '@/utils/unexpected-error';
 
-const { apiPost, apiPatch, apiDelete, panelTypes } = vi.hoisted(() => ({
+const { apiPost, apiPatch, apiDelete, panelTypes, permissionsStoreMock } = vi.hoisted(() => ({
 	apiPost: vi.fn(),
 	apiPatch: vi.fn(),
 	apiDelete: vi.fn(),
 	panelTypes: { value: [] as Record<string, any>[] },
+	permissionsStoreMock: {
+		permissions: {} as Record<string, any>,
+		hasPermission: vi.fn(() => true),
+	},
 }));
 
 vi.mock('@/api', () => {
@@ -24,11 +28,11 @@ vi.mock('@/api', () => {
 	};
 });
 
-vi.mock('@/stores/permissions', () => {
+vi.mock('@/stores/permissions', async () => {
+	const { reactive } = await import('vue');
+
 	return {
-		usePermissionsStore: () => ({
-			hasPermission: () => true,
-		}),
+		usePermissionsStore: () => reactive(permissionsStoreMock),
 	};
 });
 
@@ -52,16 +56,21 @@ vi.mock('@/utils/unexpected-error', () => {
 	};
 });
 
+let pinia: ReturnType<typeof createTestingPinia>;
+
 beforeEach(() => {
-	setActivePinia(
-		createTestingPinia({
-			createSpy: vi.fn,
-			stubActions: false,
-		}),
-	);
+	permissionsStoreMock.permissions = {};
+	permissionsStoreMock.hasPermission.mockImplementation(() => true);
+	pinia = createTestingPinia({
+		createSpy: vi.fn,
+		stubActions: false,
+	});
+	setActivePinia(pinia);
 });
 
 afterEach(() => {
+	// Dispose store effects so permission watchers from previous tests don't leak into the next
+	pinia._e.stop();
 	vi.clearAllMocks();
 	panelTypes.value = [];
 });
@@ -223,5 +232,112 @@ describe('refresh action', () => {
 		const sentKeys = [...apiPost.mock.calls[0]![1].query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
 
 		expect(insightsStore.data['panel-1']).toEqual([[{ key: sentKeys[0] }], [{ key: sentKeys[1] }]]);
+	});
+});
+
+describe('isPanelInactive', () => {
+	test('should return false for a panel on a readable collection', () => {
+		const insightsStore = useInsightsStore();
+
+		expect(insightsStore.isPanelInactive({ type: 'metric', options: { collection: 'articles' } } as Panel)).toBe(
+			false,
+		);
+	});
+
+	test('should return true when read permission for the panel collection was revoked', () => {
+		permissionsStoreMock.hasPermission.mockImplementation(() => false);
+
+		const insightsStore = useInsightsStore();
+
+		expect(insightsStore.isPanelInactive({ type: 'metric', options: { collection: 'articles' } } as Panel)).toBe(
+			true,
+		);
+	});
+
+	test('should return true when read permission for a collection pulled in by the query was revoked', () => {
+		panelTypes.value = [
+			{
+				id: 'bar-chart',
+				query: () => ({ collection: 'articles', query: { fields: ['count'] } }),
+			},
+		];
+
+		permissionsStoreMock.hasPermission.mockImplementation((collection: string) => collection !== 'articles');
+
+		const insightsStore = useInsightsStore();
+
+		expect(insightsStore.isPanelInactive({ type: 'bar-chart', options: {} } as Panel)).toBe(true);
+	});
+});
+
+describe('permission changes', () => {
+	async function hydrateDashboard() {
+		panelTypes.value = [
+			{
+				id: 'metric',
+				query: () => ({ collection: 'articles', query: { fields: ['count'] } }),
+			},
+		];
+
+		const insightsStore = useInsightsStore();
+
+		(fetchAll as ReturnType<typeof vi.fn>)
+			.mockResolvedValueOnce([{ id: 'dashboard-1' }])
+			.mockResolvedValueOnce([
+				{ id: 'panel-1', dashboard: 'dashboard-1', type: 'metric', options: { collection: 'articles' } },
+			]);
+
+		await insightsStore.hydrate();
+
+		apiPost.mockImplementation(async (_url: string, { query }: { query: string }) => {
+			const keys = [...query.matchAll(/query_(\w+)/g)].map(([, key]) => key);
+			const data = Object.fromEntries(keys.map((key) => [`query_${key}`, [{ key }]]));
+			return { data: { data } };
+		});
+
+		return insightsStore;
+	}
+
+	test('should clear cached panel data and stop querying a collection with revoked read permission', async () => {
+		const insightsStore = await hydrateDashboard();
+
+		await insightsStore.refresh('dashboard-1');
+
+		expect(apiPost).toHaveBeenCalledTimes(1);
+		expect(insightsStore.data['panel-1']).toBeDefined();
+
+		permissionsStoreMock.hasPermission.mockImplementation(() => false);
+
+		await insightsStore.refresh('dashboard-1');
+
+		// No new request for the revoked collection, and the stale data is dropped
+		expect(apiPost).toHaveBeenCalledTimes(1);
+		expect(insightsStore.data['panel-1']).toEqual({});
+	});
+
+	test('should reload all loaded widgets when the permissions change', async () => {
+		const insightsStore = await hydrateDashboard();
+
+		await insightsStore.refresh('dashboard-1');
+
+		expect(apiPost).toHaveBeenCalledTimes(1);
+
+		permissionsStoreMock.permissions = { articles: { read: { access: 'full' } } };
+		await nextTick();
+
+		expect(apiPost).toHaveBeenCalledTimes(2);
+	});
+
+	test('should not reload widgets when permissions are emptied (logout)', async () => {
+		const insightsStore = await hydrateDashboard();
+
+		await insightsStore.refresh('dashboard-1');
+
+		expect(apiPost).toHaveBeenCalledTimes(1);
+
+		permissionsStoreMock.permissions = {};
+		await nextTick();
+
+		expect(apiPost).toHaveBeenCalledTimes(1);
 	});
 });

@@ -7,7 +7,7 @@ import { useLogger } from '../logger/index.js';
 import { ExportService } from '../services/export.js';
 import asyncHandler from '../utils/async-handler.js';
 import { getCacheControlHeader } from '../utils/get-cache-headers.js';
-import { getCacheKey } from '../utils/get-cache-key.js';
+import { getVersionedCacheKey } from '../utils/get-cache-key.js';
 import { stringByteSize } from '../utils/get-string-byte-size.js';
 import { permissionsCacheable } from '../utils/permissions-cacheable.js';
 
@@ -49,7 +49,7 @@ export const respond: RequestHandler = asyncHandler(async (req, res) => {
 			));
 
 	if (shouldCache) {
-		const key = await getCacheKey(req);
+		const key = await getVersionedCacheKey(req);
 
 		try {
 			await setCacheValue(cacheInstance, key, res.locals['payload'], cacheTTL);

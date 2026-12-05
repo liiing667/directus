@@ -6,7 +6,7 @@ import { useLogger } from '../logger/index.js';
 import { useBufferedCounter } from '../telemetry/counter/use-buffered-counter.js';
 import asyncHandler from '../utils/async-handler.js';
 import { getCacheControlHeader } from '../utils/get-cache-headers.js';
-import { getCacheKey } from '../utils/get-cache-key.js';
+import { getVersionedCacheKey } from '../utils/get-cache-key.js';
 import { shouldSkipCache } from '../utils/should-skip-cache.js';
 
 const checkCacheMiddleware: RequestHandler = asyncHandler(async (req, res, next) => {
@@ -24,7 +24,7 @@ const checkCacheMiddleware: RequestHandler = asyncHandler(async (req, res, next)
 		return next();
 	}
 
-	const key = await getCacheKey(req);
+	const key = await getVersionedCacheKey(req);
 
 	let cachedData;
 

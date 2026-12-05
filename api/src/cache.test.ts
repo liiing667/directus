@@ -38,7 +38,14 @@ vi.mock('./logger/index.js', () => ({
 	useLogger: () => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }));
 
-const { clearSystemCache, getCache, setMemorySchemaCache, getMemorySchemaCache } = await import('./cache.js');
+const {
+	clearSystemCache,
+	getCache,
+	setMemorySchemaCache,
+	getMemorySchemaCache,
+	getPermissionsVersion,
+	bumpPermissionsVersion,
+} = await import('./cache.js');
 
 const SCHEMA = { collections: {}, relations: [] } as unknown as SchemaOverview;
 
@@ -84,5 +91,40 @@ describe('permission writes do not purge the schema cache', () => {
 		await bus.handlers.get('schemaChanged')!({});
 
 		expect(getMemorySchemaCache()).toBeUndefined();
+	});
+});
+
+describe('permissions version', () => {
+	beforeEach(async () => {
+		vi.clearAllMocks();
+		await getCache().lockCache.delete('system-cache-lock');
+	});
+
+	test('returns a stable version while permissions are unchanged', async () => {
+		expect(await getPermissionsVersion()).toBe(await getPermissionsVersion());
+	});
+
+	test('bumpPermissionsVersion rotates the version', async () => {
+		const version = await getPermissionsVersion();
+
+		await bumpPermissionsVersion();
+
+		expect(await getPermissionsVersion()).not.toBe(version);
+	});
+
+	test('clearSystemCache rotates the version even when purges are skipped', async () => {
+		const version = await getPermissionsVersion();
+
+		await clearSystemCache({ autoPurgeCache: false, autoPurgeSchema: false });
+
+		expect(await getPermissionsVersion()).not.toBe(version);
+	});
+
+	test('a peer rotates the version on schemaChanged', async () => {
+		const version = await getPermissionsVersion();
+
+		await bus.handlers.get('schemaChanged')!({ autoPurgeSchema: false });
+
+		expect(await getPermissionsVersion()).not.toBe(version);
 	});
 });

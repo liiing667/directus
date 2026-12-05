@@ -4,6 +4,7 @@ import { version } from 'directus/version';
 import type { Request } from 'express';
 import { isEmpty, pick } from 'lodash-es';
 import hash from 'object-hash';
+import { getPermissionsVersion } from '../cache.js';
 import getDatabase from '../database/index.js';
 import { getFlowManager } from '../flows.js';
 import { fetchPoliciesIpAccess } from '../permissions/modules/fetch-policies-ip-access/fetch-policies-ip-access.js';
@@ -55,4 +56,14 @@ export async function getCacheKey(req: Request) {
 
 	const key = hash(info);
 	return key;
+}
+
+/**
+ * Cache key that shares a version with the current permission snapshot. Dashboard filters,
+ * aggregation results and exports cached under a previous permissions version are no longer
+ * served once permissions change, even when the data cache itself isn't purged.
+ */
+export async function getVersionedCacheKey(req: Request) {
+	const [key, permissionsVersion] = await Promise.all([getCacheKey(req), getPermissionsVersion()]);
+	return `${permissionsVersion}:${key}`;
 }

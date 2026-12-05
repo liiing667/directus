@@ -2,16 +2,21 @@ import { useEnv } from '@directus/env';
 import type { Request } from 'express';
 import type { Knex } from 'knex';
 import { afterEach, beforeAll, beforeEach, describe, expect, type MockInstance, test, vi } from 'vitest';
+import { getPermissionsVersion } from '../cache.js';
 import { getDatabase } from '../database/index.js';
 import { getFlowManager } from '../flows.js';
 import { fetchPoliciesIpAccess } from '../permissions/modules/fetch-policies-ip-access/fetch-policies-ip-access.js';
 import { mockEnv } from '../test-utils/env.js';
-import { getCacheKey } from './get-cache-key.js';
+import { getCacheKey, getVersionedCacheKey } from './get-cache-key.js';
 import * as getGraphqlQueryUtil from './get-graphql-query-and-variables.js';
 
 vi.mock('../database/index.js');
 
 vi.mock('../permissions/modules/fetch-policies-ip-access/fetch-policies-ip-access.js');
+
+vi.mock('../cache.js', () => ({
+	getPermissionsVersion: vi.fn().mockResolvedValue('test-permissions-version'),
+}));
 
 vi.mock('../flows.js', () => ({
 	getFlowManager: vi.fn().mockReturnValue({
@@ -318,5 +323,26 @@ describe('get cache key', async () => {
 
 		expect(await getCacheKey(reqWithMatchingIp)).not.toEqual(await getCacheKey(reqWithoutIp));
 		expect(await getCacheKey(reqWithNotMatchingIp)).toEqual(await getCacheKey(reqWithoutIp));
+	});
+
+	describe('getVersionedCacheKey', () => {
+		test('should prefix the cache key with the current permissions version', async () => {
+			const req: any = { method, originalUrl: restUrl };
+
+			expect(await getVersionedCacheKey(req)).toEqual(`test-permissions-version:${await getCacheKey(req)}`);
+		});
+
+		test('should create a different key once the permissions version rotates', async () => {
+			const req: any = { method, originalUrl: restUrl };
+
+			const keyBefore = await getVersionedCacheKey(req);
+
+			vi.mocked(getPermissionsVersion).mockResolvedValueOnce('rotated-permissions-version');
+
+			const keyAfter = await getVersionedCacheKey(req);
+
+			expect(keyAfter).not.toEqual(keyBefore);
+			expect(keyAfter).toEqual(`rotated-permissions-version:${await getCacheKey(req)}`);
+		});
 	});
 });
