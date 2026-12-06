@@ -31,3 +31,40 @@ export interface ImportBatchResult {
 	mode: ImportBatchMode;
 	collections: Record<string, ImportBatchCollectionResult>;
 }
+
+/** Lifecycle of a resumable import batch. */
+export type ImportBatchStatus = 'pending' | 'running' | 'failed' | 'completed';
+
+/** Lifecycle of an individual row in a resumable import batch. */
+export type ImportBatchRowStatus = 'pending' | 'succeeded' | 'failed';
+
+export interface ImportBatchRowReport {
+	rowNumber: number;
+	checksum: string;
+	status: ImportBatchRowStatus;
+	primaryKey: PrimaryKey | null;
+	error: string | null;
+	attempts: number;
+	processedAt: string | null;
+}
+
+export interface ImportBatchReport {
+	id: string;
+	collection: string;
+	mode: ImportBatchMode;
+	status: ImportBatchStatus;
+	sourceHash: string;
+	totalRows: number;
+	succeededCount: number;
+	reusedCount: number;
+	failedCount: number;
+	pendingCount: number;
+	collectionTotal: number;
+	exportFileId: string | null;
+	exportedAt: string | null;
+	error: string | null;
+	completedAt: string | null;
+	createdAt: string;
+	updatedAt: string;
+	rows: ImportBatchRowReport[];
+}

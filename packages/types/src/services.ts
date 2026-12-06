@@ -17,7 +17,7 @@ import type { Field, RawField, Type } from './fields.js';
 import type { BusboyFileStream, File } from './files.js';
 import type { FlowRaw, OperationRaw } from './flows.js';
 import type { GQLScope, GraphQLParams } from './graphql.js';
-import type { ImportBatchOptions, ImportBatchResult, ImportCollectionData } from './import.js';
+import type { ImportBatchOptions, ImportBatchReport, ImportBatchResult, ImportCollectionData } from './import.js';
 import type { Item, MutationOptions, PrimaryKey, QueryOptions } from './items.js';
 import type { EmailOptions } from './mail.js';
 import type { CachedResult, DeepPartial } from './misc.js';
@@ -267,6 +267,27 @@ interface ImportService {
 	importJSON(collection: string, stream: Readable): Promise<void>;
 	importCSV(collection: string, stream: Readable): Promise<void>;
 	importBatch(input: ImportCollectionData[], options?: ImportBatchOptions): Promise<ImportBatchResult>;
+}
+
+/**
+ * The ImportBatchesService
+ */
+interface ImportBatchesService {
+	start(
+		collection: string,
+		items: Record<string, unknown>[],
+		options?: { mode?: 'add' | 'merge' },
+	): Promise<ImportBatchReport>;
+	startCsv(collection: string, stream: Readable, options?: { mode?: 'add' | 'merge' }): Promise<ImportBatchReport>;
+	retry(
+		batchId: string,
+		items?: Record<string, unknown>[],
+		options?: { mode?: 'add' | 'merge' },
+	): Promise<ImportBatchReport>;
+	retryCsv(batchId: string, stream: Readable, options?: { mode?: 'add' | 'merge' }): Promise<ImportBatchReport>;
+	run(batchId: string): Promise<ImportBatchReport>;
+	publishSnapshot(batchId: string, options?: { format?: string }): Promise<ImportBatchReport>;
+	readOne(batchId: string): Promise<ImportBatchReport>;
 }
 
 /**
@@ -699,6 +720,10 @@ export interface ExtensionsServices {
 	 * The ImportService
 	 */
 	ImportService: new (options: AbstractServiceOptions) => ImportService;
+	/**
+	 * The ImportBatchesService
+	 */
+	ImportBatchesService: new (options: AbstractServiceOptions) => ImportBatchesService;
 	/**
 	 * The ItemsService
 	 */

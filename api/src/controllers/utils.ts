@@ -1,5 +1,7 @@
 import { useEnv } from '@directus/env';
 import { ForbiddenError, InvalidPayloadError, InvalidQueryError } from '@directus/errors';
+import { parseJSON } from '@directus/utils';
+import { readableStreamToString } from '@directus/utils/node';
 import { Router } from 'express';
 import { z } from 'zod';
 import { resolveLoginRedirect } from '../auth/utils/resolve-login-redirect.js';
@@ -11,6 +13,7 @@ import collectionExists from '../middleware/collection-exists.js';
 import readFileUploadBody from '../middleware/read-file-upload-body.js';
 import { respond } from '../middleware/respond.js';
 import { ExportService } from '../services/export.js';
+import { ImportBatchesService } from '../services/import/import-batches.js';
 import { ImportService } from '../services/import/import.js';
 import { RevisionsService } from '../services/revisions.js';
 import { UtilsService } from '../services/utils.js';
@@ -136,6 +139,214 @@ router.post(
 		const result = await service.importBatch(value, { mode, dryRun, dangerouslyAllowDelete });
 
 		res.locals['payload'] = { data: result };
+		return next();
+	}),
+	respond,
+);
+
+const ImportBatchStartSchema = z.object({
+	collection: z.string(),
+	items: z.array(z.record(z.string(), z.unknown())).min(1),
+	mode: z.enum(['add', 'merge']).optional(),
+});
+
+const ImportBatchRetrySchema = z.object({
+	items: z.array(z.record(z.string(), z.unknown())).min(1).optional(),
+	mode: z.enum(['add', 'merge']).optional(),
+});
+
+router.get(
+	'/import-batches',
+	asyncHandler(async (req, res, next) => {
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const limit = req.query['limit'] !== undefined ? Number(req.query['limit']) : undefined;
+		const status = typeof req.query['status'] === 'string' ? req.query['status'] : undefined;
+		const collection = typeof req.query['collection'] === 'string' ? req.query['collection'] : undefined;
+
+		if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+			throw new InvalidQueryError({ reason: `"limit" must be a positive integer` });
+		}
+
+		const data = await service.list({ limit, status, collection });
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.get(
+	'/import-batches/:batch',
+	asyncHandler(async (req, res, next) => {
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const data = await service.readOne(req.params['batch']!);
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.post(
+	'/import-batches',
+	readFileUploadBody({ maxFileSize: env.IMPORT_MAX_FILE_SIZE }),
+	asyncHandler(async (req, res, next) => {
+		const { data: value, error } = ImportBatchStartSchema.safeParse(req.body);
+		if (error) throw new InvalidPayloadError(error);
+
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const data = await service.start(value.collection, value.items, { mode: value.mode });
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.post(
+	'/import-batches/csv/:collection',
+	collectionExists,
+	collectionActive(),
+	asyncHandler(async (req, res, next) => {
+		const { mimetype, stream } = await readMultipartFile(req, { maxFileSize: env.IMPORT_MAX_FILE_SIZE });
+
+		if (!['text/csv', 'application/vnd.ms-excel'].includes(mimetype)) {
+			throw new InvalidPayloadError({ reason: `"${mimetype}" is not a supported CSV media type` });
+		}
+
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const mode = req.query['mode'] === 'merge' ? 'merge' : 'add';
+		const data = await service.startCsv(req.params['collection']!, stream, { mode });
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.post(
+	'/import-batches/:batch/retry',
+	asyncHandler(async (req, res, next) => {
+		let body = req.body;
+
+		if (req.is('multipart/form-data')) {
+			const { mimetype, stream } = await readMultipartFile(req, { maxFileSize: env.IMPORT_MAX_FILE_SIZE });
+
+			if (['text/csv', 'application/vnd.ms-excel'].includes(mimetype)) {
+				const service = new ImportBatchesService({
+					accountability: req.accountability,
+					schema: req.schema,
+				});
+
+				const mode = req.query['mode'] === 'merge' ? 'merge' : undefined;
+				const data = await service.retryCsv(req.params['batch']!, stream, { mode });
+
+				res.locals['payload'] = { data };
+				return next();
+			}
+
+			if (mimetype !== 'application/json') {
+				stream.destroy();
+				throw new InvalidPayloadError({ reason: `"${mimetype}" is not a supported retry media type` });
+			}
+
+			try {
+				body = parseJSON(await readableStreamToString(stream));
+			} catch {
+				throw new InvalidPayloadError({ reason: `Uploaded file is not valid JSON` });
+			}
+		} else if (!body || Object.keys(body).length === 0) {
+			throw new InvalidPayloadError({ reason: `No data was included in the body` });
+		}
+
+		const { data: value, error } = ImportBatchRetrySchema.safeParse(body);
+		if (error) throw new InvalidPayloadError(error);
+
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const data = await service.retry(req.params['batch']!, value.items, { mode: value.mode });
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.post(
+	'/import-batches/:batch/retry/csv',
+	asyncHandler(async (req, res, next) => {
+		const { mimetype, stream } = await readMultipartFile(req, { maxFileSize: env.IMPORT_MAX_FILE_SIZE });
+
+		if (!['text/csv', 'application/vnd.ms-excel'].includes(mimetype)) {
+			throw new InvalidPayloadError({ reason: `"${mimetype}" is not a supported CSV media type` });
+		}
+
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const mode = req.query['mode'] === 'merge' ? 'merge' : undefined;
+		const data = await service.retryCsv(req.params['batch']!, stream, { mode });
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.post(
+	'/import-batches/:batch/run',
+	asyncHandler(async (req, res, next) => {
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const data = await service.run(req.params['batch']!);
+
+		res.locals['payload'] = { data };
+		return next();
+	}),
+	respond,
+);
+
+router.post(
+	'/import-batches/:batch/export',
+	asyncHandler(async (req, res, next) => {
+		const format = typeof req.body?.format === 'string' ? req.body.format : 'csv';
+
+		if (!['csv', 'csv_utf8', 'json', 'xml', 'yaml'].includes(format)) {
+			throw new InvalidQueryError({ reason: `"format" must be one of ["csv", "csv_utf8", "json", "xml", "yaml"]` });
+		}
+
+		const service = new ImportBatchesService({
+			accountability: req.accountability,
+			schema: req.schema,
+		});
+
+		const data = await service.publishSnapshot(req.params['batch']!, { format });
+
+		res.locals['payload'] = { data };
 		return next();
 	}),
 	respond,

@@ -211,6 +211,8 @@ Your export of ${collection} is ready. <a href="${href}">Click here to view.</a>
 					item: savedFile,
 				});
 			}
+
+			return savedFile;
 		} catch (err: any) {
 			logger.error(err, `Couldn't export ${collection}: ${err.message}`);
 
